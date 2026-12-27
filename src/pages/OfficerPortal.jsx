@@ -88,15 +88,19 @@ function statusColor(status) {
 
   if (value === "successful" || value === "recorded") return "#16834a";
   if (value === "pending" || value === "scanned") return "#c58a13";
-  if (value === "failed" || value === "rejected" || value === "manual_review") {
+
+  if (
+    value === "failed" ||
+    value === "rejected" ||
+    value === "manual_review"
+  ) {
     return "#d04444";
   }
 
   return "#64748b";
 }
 
-// Extract likely receipt fields from OCR text.
-// These values are suggestions for human review, not proof of payment.
+// OCR suggestions are not proof of payment.
 function extractReceiptFields(text) {
   const lines = String(text || "")
     .split(/\r?\n/)
@@ -167,10 +171,9 @@ function extractReceiptFields(text) {
     "amount",
   ]);
 
-  const amountMatch = (
+  const amountMatch =
     amountLabel.match(/(?:₦|NGN|N)?\s*([\d,]+(?:\.\d{1,2})?)/i) ||
-    text.match(/(?:₦|NGN)\s*([\d,]+(?:\.\d{1,2})?)/i)
-  );
+    text.match(/(?:₦|NGN)\s*([\d,]+(?:\.\d{1,2})?)/i);
 
   const dateTimeMatch = text.match(
     /\b(?:\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?)?|\d{4}[\/.-]\d{1,2}[\/.-]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)\b/i
@@ -188,7 +191,6 @@ function extractReceiptFields(text) {
   };
 }
 
-// PDF receipts are rendered locally to an image for OCR.
 async function prepareReceiptForOCR(url, fileType) {
   if (!fileType?.includes("pdf")) {
     return url;
@@ -210,7 +212,6 @@ async function prepareReceiptForOCR(url, fileType) {
     throw new Error("The PDF receipt has no readable pages.");
   }
 
-  // First page is scanned. Additional pages can be reviewed manually.
   const page = await pdf.getPage(1);
   const viewport = page.getViewport({ scale: 2 });
 
@@ -251,6 +252,11 @@ export default function OfficerPortal() {
   const [scanningIds, setScanningIds] = useState([]);
   const [scanMessages, setScanMessages] = useState({});
 
+  // Each deposit has its own review form.
+  const [reviewInputs, setReviewInputs] = useState({});
+  const [processingIds, setProcessingIds] = useState([]);
+  const [reviewMessages, setReviewMessages] = useState({});
+
   const [darkMode, setDarkMode] = useState(() => {
     return localStorage.getItem("chsdosa-dark-mode") === "true";
   });
@@ -282,6 +288,7 @@ export default function OfficerPortal() {
       setLastUpdated(new Date());
     } catch (error) {
       console.error("FINANCIAL LEDGER ERROR:", error);
+
       setLedgerError(
         error.message || "Unable to load the financial ledger."
       );
@@ -290,7 +297,35 @@ export default function OfficerPortal() {
     }
   };
 
-  // Load receipt records through the existing deposit_requests RLS policy.
+  const updateReviewInput = (depositId, field, value) => {
+    setReviewInputs((previous) => ({
+      ...previous,
+      [depositId]: {
+        ...previous[depositId],
+        [field]: value,
+      },
+    }));
+  };
+
+  const getReviewInput = (record, field) => {
+    const saved = reviewInputs[record.id] || {};
+
+    if (saved[field] !== undefined) {
+      return saved[field];
+    }
+
+    if (field === "actualReceived") {
+      return String(record.receipt_amount ?? "");
+    }
+
+    if (field === "bankFee") {
+      return "0";
+    }
+
+    return "";
+  };
+
+  // Load deposit records and their original receipt files.
   const loadReceiptInbox = async () => {
     setReceiptLoading(true);
     setReceiptError("");
@@ -311,7 +346,17 @@ export default function OfficerPortal() {
           receipt_ocr_data,
           receipt_ocr_confidence,
           receipt_ocr_error,
-          receipt_ocr_scanned_at
+          receipt_ocr_scanned_at,
+          duplicate_reference_detected,
+          duplicate_reference_of,
+          duplicate_reference_value,
+          actual_received_amount,
+          bank_fee,
+          credited_amount,
+          review_note,
+          verified_at,
+          verified_by,
+          transaction_id
         `)
         .order("created_at", { ascending: false });
 
@@ -321,6 +366,13 @@ export default function OfficerPortal() {
 
       const recordsWithUrls = await Promise.all(
         records.map(async (record) => {
+          if (!record.receipt_path) {
+            return {
+              ...record,
+              receipt_url: null,
+            };
+          }
+
           const { data: signed, error: signedError } =
             await supabase.storage
               .from("deposit-receipts")
@@ -342,7 +394,7 @@ export default function OfficerPortal() {
 
       setReceiptRecords(recordsWithUrls);
 
-      // Automatically scan records still waiting for their first OCR scan.
+      // Scan only pending OCR records.
       for (const record of recordsWithUrls) {
         if (
           record.receipt_url &&
@@ -378,7 +430,7 @@ export default function OfficerPortal() {
 
     try {
       const fileType = record.receipt_path
-        .split(".")
+        ?.split(".")
         .pop()
         ?.toLowerCase();
 
@@ -419,10 +471,10 @@ export default function OfficerPortal() {
 
       setScanMessages((previous) => ({
         ...previous,
-        [record.id]: "OCR scan saved. Independent bank verification is still required.",
+        [record.id]:
+          "OCR scan saved. Independent bank verification is still required.",
       }));
 
-      // Refresh the OCR status and extracted data from the database.
       const { data: updated, error: refreshError } = await supabase
         .from("deposit_requests")
         .select(`
@@ -431,7 +483,10 @@ export default function OfficerPortal() {
           receipt_ocr_data,
           receipt_ocr_confidence,
           receipt_ocr_error,
-          receipt_ocr_scanned_at
+          receipt_ocr_scanned_at,
+          duplicate_reference_detected,
+          duplicate_reference_of,
+          duplicate_reference_value
         `)
         .eq("id", record.id)
         .maybeSingle();
@@ -456,18 +511,21 @@ export default function OfficerPortal() {
         [record.id]: `${message} Manual review is required.`,
       }));
 
-      // Record the failure for the authorised Treasurer.
-      const { error: saveError } = await supabase.rpc(
-        "save_deposit_receipt_ocr",
-        {
-          p_deposit_id: record.id,
-          p_ocr_data: null,
-          p_confidence: null,
-          p_error: message,
-        }
-      );
+      try {
+        const { error: saveError } = await supabase.rpc(
+          "save_deposit_receipt_ocr",
+          {
+            p_deposit_id: record.id,
+            p_ocr_data: null,
+            p_confidence: null,
+            p_error: message,
+          }
+        );
 
-      if (saveError) {
+        if (saveError) {
+          console.error("OCR FAILURE RECORD ERROR:", saveError);
+        }
+      } catch (saveError) {
         console.error("OCR FAILURE RECORD ERROR:", saveError);
       }
 
@@ -492,6 +550,150 @@ export default function OfficerPortal() {
       }
 
       setScanningIds((previous) =>
+        previous.filter((id) => id !== record.id)
+      );
+    }
+  };
+
+  // Approve or reject through the protected database function.
+  const reviewDeposit = async (record, decision) => {
+    if (!record?.id) return;
+
+    if (processingIds.includes(record.id)) return;
+
+    if (record.status !== "pending") {
+      setReviewMessages((previous) => ({
+        ...previous,
+        [record.id]: "This deposit is no longer pending review.",
+      }));
+      return;
+    }
+
+    const input = reviewInputs[record.id] || {};
+    const note = String(input.note || "").trim();
+
+    let actualReceivedAmount = null;
+    let bankFee = 0;
+
+    if (decision === "reject") {
+      if (!note) {
+        setReviewMessages((previous) => ({
+          ...previous,
+          [record.id]: "Please enter a reason for rejecting this payment.",
+        }));
+        return;
+      }
+
+      if (
+        !window.confirm(
+          "Are you sure you want to reject this deposit? This action will be recorded."
+        )
+      ) {
+        return;
+      }
+    }
+
+    if (decision === "approve") {
+      if (
+        record.duplicate_reference_detected ||
+        record.duplicate_reference_of
+      ) {
+        setReviewMessages((previous) => ({
+          ...previous,
+          [record.id]:
+            "Approval blocked: this deposit has been flagged as a duplicate.",
+        }));
+        return;
+      }
+
+      actualReceivedAmount = Number(input.actualReceived);
+      bankFee = Number(input.bankFee);
+
+      if (
+        !Number.isFinite(actualReceivedAmount) ||
+        actualReceivedAmount <= 0
+      ) {
+        setReviewMessages((previous) => ({
+          ...previous,
+          [record.id]: "Enter a valid actual amount received.",
+        }));
+        return;
+      }
+
+      if (
+        actualReceivedAmount !== Number(record.receipt_amount)
+      ) {
+        setReviewMessages((previous) => ({
+          ...previous,
+          [record.id]:
+            "The actual amount must match the submitted receipt amount. Investigate any difference first.",
+        }));
+        return;
+      }
+
+      if (!Number.isFinite(bankFee) || bankFee < 0) {
+        setReviewMessages((previous) => ({
+          ...previous,
+          [record.id]: "Enter a valid bank fee.",
+        }));
+        return;
+      }
+
+      if (
+        !window.confirm(
+          `Confirm that ₦${actualReceivedAmount.toLocaleString(
+            "en-NG"
+          )} has entered the cooperative bank account and approve this deposit?`
+        )
+      ) {
+        return;
+      }
+    }
+
+    setProcessingIds((previous) => [...previous, record.id]);
+
+    setReviewMessages((previous) => ({
+      ...previous,
+      [record.id]: "Submitting your review...",
+    }));
+
+    try {
+      const { error } = await supabase.rpc(
+        "review_wema_deposit",
+        {
+          p_deposit_id: record.id,
+          p_decision: decision,
+          p_actual_received_amount: actualReceivedAmount,
+          p_bank_fee: bankFee,
+          p_note: note || null,
+        }
+      );
+
+      if (error) throw error;
+
+      setReviewMessages((previous) => ({
+        ...previous,
+        [record.id]:
+          decision === "approve"
+            ? "Payment approved and credited successfully."
+            : "Payment rejected successfully.",
+      }));
+
+      // Reload both the deposit history and financial ledger.
+      await Promise.all([
+        loadReceiptInbox(),
+        loadFinancialLedger(),
+      ]);
+    } catch (error) {
+      console.error("DEPOSIT REVIEW ERROR:", error);
+
+      setReviewMessages((previous) => ({
+        ...previous,
+        [record.id]:
+          error.message || "Unable to process this deposit.",
+      }));
+    } finally {
+      setProcessingIds((previous) =>
         previous.filter((id) => id !== record.id)
       );
     }
@@ -556,7 +758,6 @@ export default function OfficerPortal() {
         setLedger([]);
       }
 
-      // Receipt OCR inbox is shown only in the Treasurer workspace.
       if (assignedPosition === "TREASURER") {
         await loadReceiptInbox();
       } else {
@@ -759,6 +960,18 @@ export default function OfficerPortal() {
     (item) => item.entry_type === "bank_fee"
   ).length;
 
+  const pendingCount = receiptRecords.filter(
+    (record) => record.status === "pending"
+  ).length;
+
+  const successfulCount = receiptRecords.filter(
+    (record) => record.status === "successful"
+  ).length;
+
+  const rejectedCount = receiptRecords.filter(
+    (record) => record.status === "failed"
+  ).length;
+
   return (
     <div
       style={{
@@ -865,15 +1078,19 @@ export default function OfficerPortal() {
             <strong>Financial permission notice</strong>
 
             <p>
-              Deposit confirmation and member balance crediting remain
-              restricted to the authorised review process after
-              independent verification of the actual payment.
+              Only authorised officers can approve or reject deposits.
+              Approval credits the member's account after verification.
             </p>
 
             <p>
               Receipt OCR only reads information printed on the
               uploaded receipt. It cannot confirm that money entered
               the cooperative bank account.
+            </p>
+
+            <p>
+              Never approve a payment based only on a screenshot or
+              OCR result. Confirm the transaction independently.
             </p>
           </div>
         )}
@@ -901,7 +1118,7 @@ export default function OfficerPortal() {
                     margin: 0,
                   }}
                 >
-                  Original receipts and automatic text extraction
+                  Review receipts, verify payments and process deposits
                 </p>
               </div>
 
@@ -918,6 +1135,23 @@ export default function OfficerPortal() {
               </button>
             </div>
 
+            <div style={styles.reviewStats}>
+              <div style={styles.reviewStat}>
+                <span>Pending</span>
+                <strong>{pendingCount}</strong>
+              </div>
+
+              <div style={styles.reviewStat}>
+                <span>Approved</span>
+                <strong>{successfulCount}</strong>
+              </div>
+
+              <div style={styles.reviewStat}>
+                <span>Rejected</span>
+                <strong>{rejectedCount}</strong>
+              </div>
+            </div>
+
             <div
               style={{
                 ...styles.ocrWarning,
@@ -930,8 +1164,7 @@ export default function OfficerPortal() {
               <p>
                 Extracted names, banks, amounts, references and dates
                 are computer readings of the receipt image. Check the
-                actual bank transaction independently before any
-                approval.
+                actual bank transaction independently before approval.
               </p>
             </div>
 
@@ -959,6 +1192,13 @@ export default function OfficerPortal() {
             {receiptRecords.map((record) => {
               const ocr = record.receipt_ocr_data || {};
               const isScanning = scanningIds.includes(record.id);
+              const isProcessing = processingIds.includes(record.id);
+
+              const isDuplicate =
+                Boolean(record.duplicate_reference_detected) ||
+                Boolean(record.duplicate_reference_of);
+
+              const isPending = record.status === "pending";
 
               return (
                 <article
@@ -966,7 +1206,9 @@ export default function OfficerPortal() {
                   style={{
                     ...styles.receiptCard,
                     background: theme.ledgerMutedBackground,
-                    borderColor: theme.cardBorder,
+                    borderColor: isDuplicate
+                      ? "#d04444"
+                      : theme.cardBorder,
                   }}
                 >
                   <div style={styles.recordTop}>
@@ -975,18 +1217,41 @@ export default function OfficerPortal() {
                     <span
                       style={{
                         ...styles.statusTag,
-                        background: statusColor(
-                          record.receipt_ocr_status
-                        ),
+                        background: statusColor(record.status),
                       }}
                     >
-                      {record.receipt_ocr_status || "pending"}
+                      {record.status || "Unknown status"}
                     </span>
                   </div>
 
                   <p style={{ color: theme.muted, fontSize: "11px" }}>
                     Submitted: {formatDate(record.created_at)}
                   </p>
+
+                  {isDuplicate && (
+                    <div style={styles.duplicateWarning}>
+                      <strong>⚠ DUPLICATE REFERENCE WARNING</strong>
+
+                      <p>
+                        This deposit has been flagged as a possible
+                        duplicate. Approval is blocked.
+                      </p>
+
+                      {record.duplicate_reference_value && (
+                        <p>
+                          <strong>Duplicate reference:</strong>{" "}
+                          {record.duplicate_reference_value}
+                        </p>
+                      )}
+
+                      {record.duplicate_reference_of && (
+                        <p>
+                          <strong>Original deposit ID:</strong>{" "}
+                          {record.duplicate_reference_of}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   <div style={styles.receiptPreview}>
                     {record.receipt_url ? (
@@ -1018,67 +1283,77 @@ export default function OfficerPortal() {
                     )}
                   </div>
 
-                  <h3 style={{ marginBottom: "8px" }}>
-                    Extracted receipt information
-                  </h3>
+                  <div style={styles.recordDetails}>
+                    <h3 style={{ marginBottom: "8px" }}>
+                      Extracted receipt information
+                    </h3>
 
-                  <div style={styles.extractedGrid}>
-                    <div>
-                      <span style={styles.fieldLabel}>Sender name</span>
-                      <strong>{ocr.sender_name || "Not detected"}</strong>
-                    </div>
+                    <div style={styles.extractedGrid}>
+                      <div>
+                        <span style={styles.fieldLabel}>Sender name</span>
+                        <strong>{ocr.sender_name || "Not detected"}</strong>
+                      </div>
 
-                    <div>
-                      <span style={styles.fieldLabel}>Sending bank</span>
-                      <strong>{ocr.sending_bank || "Not detected"}</strong>
-                    </div>
+                      <div>
+                        <span style={styles.fieldLabel}>Sending bank</span>
+                        <strong>{ocr.sending_bank || "Not detected"}</strong>
+                      </div>
 
-                    <div>
-                      <span style={styles.fieldLabel}>Amount on receipt</span>
-                      <strong>
-                        {ocr.amount !== null && ocr.amount !== undefined
-                          ? formatMoney(ocr.amount)
-                          : "Not detected"}
-                      </strong>
-                    </div>
+                      <div>
+                        <span style={styles.fieldLabel}>Amount on receipt</span>
+                        <strong>
+                          {ocr.amount !== null && ocr.amount !== undefined
+                            ? formatMoney(ocr.amount)
+                            : "Not detected"}
+                        </strong>
+                      </div>
 
-                    <div>
-                      <span style={styles.fieldLabel}>Transaction reference</span>
-                      <strong>
-                        {ocr.transaction_reference || "Not detected"}
-                      </strong>
-                    </div>
+                      <div>
+                        <span style={styles.fieldLabel}>
+                          Transaction reference
+                        </span>
+                        <strong>
+                          {ocr.transaction_reference || "Not detected"}
+                        </strong>
+                      </div>
 
-                    <div>
-                      <span style={styles.fieldLabel}>Transaction date/time</span>
-                      <strong>
-                        {ocr.transaction_datetime || "Not detected"}
-                      </strong>
-                    </div>
+                      <div>
+                        <span style={styles.fieldLabel}>
+                          Transaction date/time
+                        </span>
+                        <strong>
+                          {ocr.transaction_datetime || "Not detected"}
+                        </strong>
+                      </div>
 
-                    <div>
-                      <span style={styles.fieldLabel}>OCR confidence</span>
-                      <strong>
-                        {record.receipt_ocr_confidence !== null &&
-                        record.receipt_ocr_confidence !== undefined
-                          ? `${Number(
-                              record.receipt_ocr_confidence
-                            ).toFixed(1)}%`
-                          : "Not available"}
-                      </strong>
+                      <div>
+                        <span style={styles.fieldLabel}>OCR confidence</span>
+                        <strong>
+                          {record.receipt_ocr_confidence !== null &&
+                          record.receipt_ocr_confidence !== undefined
+                            ? `${Number(
+                                record.receipt_ocr_confidence
+                              ).toFixed(1)}%`
+                            : "Not available"}
+                        </strong>
+                      </div>
                     </div>
                   </div>
 
                   <div style={styles.manualWarning}>
                     <strong>Member-submitted information (unverified)</strong>
+
                     <p>
                       Amount: {formatMoney(record.receipt_amount)}
                     </p>
+
                     <p>
                       Sender name: {record.sender_name || "Not provided"}
                     </p>
+
                     <p>
-                      Reference: {record.transfer_reference || "Not provided"}
+                      Reference:{" "}
+                      {record.transfer_reference || "Not provided"}
                     </p>
                   </div>
 
@@ -1089,12 +1364,7 @@ export default function OfficerPortal() {
                   )}
 
                   {scanMessages[record.id] && (
-                    <p
-                      style={{
-                        color: theme.muted,
-                        fontSize: "11px",
-                      }}
-                    >
+                    <p style={styles.messageText}>
                       {scanMessages[record.id]}
                     </p>
                   )}
@@ -1116,6 +1386,193 @@ export default function OfficerPortal() {
                         ? "Scanning receipt..."
                         : "↻ Scan / Retry OCR"}
                     </button>
+                  )}
+
+                  {/* REVIEW HISTORY */}
+
+                  {record.status !== "pending" && (
+                    <div style={styles.reviewHistory}>
+                      <strong>
+                        {record.status === "successful"
+                          ? "Payment approved"
+                          : "Payment rejected"}
+                      </strong>
+
+                      {record.actual_received_amount !== null &&
+                        record.actual_received_amount !== undefined && (
+                          <p>
+                            Actual received:{" "}
+                            {formatMoney(record.actual_received_amount)}
+                          </p>
+                        )}
+
+                      {record.bank_fee !== null &&
+                        record.bank_fee !== undefined && (
+                          <p>
+                            Bank fee: {formatMoney(record.bank_fee)}
+                          </p>
+                        )}
+
+                      {record.credited_amount !== null &&
+                        record.credited_amount !== undefined && (
+                          <p>
+                            Amount credited:{" "}
+                            {formatMoney(record.credited_amount)}
+                          </p>
+                        )}
+
+                      {record.review_note && (
+                        <p>
+                          Review note: {record.review_note}
+                        </p>
+                      )}
+
+                      <p>
+                        Reviewed: {formatDate(record.verified_at)}
+                      </p>
+
+                      {record.transaction_id && (
+                        <p style={{ overflowWrap: "anywhere" }}>
+                          Transaction ID: {record.transaction_id}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* APPROVAL AND REJECTION FORM */}
+
+                  {isPending && (
+                    <div style={styles.approvalPanel}>
+                      <h3>Payment Review</h3>
+
+                      {isDuplicate ? (
+                        <div style={styles.blockedApproval}>
+                          Approval is disabled because this deposit
+                          is flagged as a duplicate. Investigate the
+                          original transaction before taking action.
+                        </div>
+                      ) : (
+                        <>
+                          <p style={styles.formHint}>
+                            Confirm the money has entered the cooperative
+                            Wema account before approving.
+                          </p>
+
+                          <label style={styles.inputLabel}>
+                            Actual amount received (₦)
+                          </label>
+
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={getReviewInput(
+                              record,
+                              "actualReceived"
+                            )}
+                            onChange={(event) =>
+                              updateReviewInput(
+                                record.id,
+                                "actualReceived",
+                                event.target.value
+                              )
+                            }
+                            disabled={isProcessing}
+                            style={styles.reviewInput}
+                            placeholder="Enter actual amount received"
+                          />
+
+                          <label style={styles.inputLabel}>
+                            Bank fee paid by cooperative (₦)
+                          </label>
+
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={getReviewInput(record, "bankFee")}
+                            onChange={(event) =>
+                              updateReviewInput(
+                                record.id,
+                                "bankFee",
+                                event.target.value
+                              )
+                            }
+                            disabled={isProcessing}
+                            style={styles.reviewInput}
+                            placeholder="Enter bank fee"
+                          />
+                        </>
+                      )}
+
+                      <label style={styles.inputLabel}>
+                        Review note / rejection reason
+                      </label>
+
+                      <textarea
+                        rows="3"
+                        value={getReviewInput(record, "note")}
+                        onChange={(event) =>
+                          updateReviewInput(
+                            record.id,
+                            "note",
+                            event.target.value
+                          )
+                        }
+                        disabled={isProcessing}
+                        style={styles.reviewTextarea}
+                        placeholder="Enter a rejection reason or optional approval note..."
+                      />
+
+                      <div style={styles.reviewButtons}>
+                        {!isDuplicate && (
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() =>
+                              reviewDeposit(record, "approve")
+                            }
+                            style={{
+                              ...styles.approveButton,
+                              opacity: isProcessing ? 0.6 : 1,
+                            }}
+                          >
+                            {isProcessing
+                              ? "Processing..."
+                              : "✓ Approve and Credit"}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() =>
+                            reviewDeposit(record, "reject")
+                          }
+                          style={{
+                            ...styles.rejectButton,
+                            opacity: isProcessing ? 0.6 : 1,
+                          }}
+                        >
+                          {isProcessing
+                            ? "Processing..."
+                            : "✕ Reject Payment"}
+                        </button>
+                      </div>
+
+                      {isDuplicate && (
+                        <p style={styles.formHint}>
+                          You may reject this deposit with a reason,
+                          but approval is not available.
+                        </p>
+                      )}
+
+                      {reviewMessages[record.id] && (
+                        <div style={styles.reviewMessage}>
+                          {reviewMessages[record.id]}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   <p
@@ -1514,6 +1971,25 @@ const styles = {
     cursor: "pointer",
   },
 
+  reviewStats: {
+    display: "grid",
+    gridTemplateColumns: "repeat(3, 1fr)",
+    gap: "8px",
+    marginTop: "15px",
+  },
+
+  reviewStat: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    padding: "12px 7px",
+    background: "#eaf3eb",
+    color: "#173522",
+    borderRadius: "10px",
+    textAlign: "center",
+    fontSize: "11px",
+  },
+
   ocrWarning: {
     border: "1px solid",
     borderRadius: "11px",
@@ -1583,6 +2059,135 @@ const styles = {
     color: "#b42318",
     fontSize: "11px",
     overflowWrap: "anywhere",
+  },
+
+  duplicateWarning: {
+    background: "#fff0f0",
+    color: "#9b2020",
+    border: "1px solid #e4a4a4",
+    borderRadius: "10px",
+    padding: "12px",
+    marginTop: "12px",
+    fontSize: "11px",
+    lineHeight: 1.6,
+  },
+
+  recordDetails: {
+    marginTop: "10px",
+  },
+
+  approvalPanel: {
+    background: "#edf5ee",
+    color: "#173522",
+    border: "1px solid #b9d3bf",
+    borderRadius: "12px",
+    padding: "13px",
+    marginTop: "15px",
+  },
+
+  formHint: {
+    color: "#53665a",
+    fontSize: "11px",
+    lineHeight: 1.6,
+  },
+
+  inputLabel: {
+    display: "block",
+    fontSize: "11px",
+    fontWeight: "700",
+    marginTop: "12px",
+    marginBottom: "6px",
+  },
+
+  reviewInput: {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "12px",
+    border: "1px solid #b9cbbd",
+    borderRadius: "8px",
+    fontSize: "14px",
+    background: "#ffffff",
+    color: "#173522",
+  },
+
+  reviewTextarea: {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "12px",
+    border: "1px solid #b9cbbd",
+    borderRadius: "8px",
+    fontSize: "13px",
+    fontFamily: "Arial, sans-serif",
+    background: "#ffffff",
+    color: "#173522",
+    resize: "vertical",
+  },
+
+  reviewButtons: {
+    display: "grid",
+    gridTemplateColumns: "1fr",
+    gap: "9px",
+    marginTop: "14px",
+  },
+
+  approveButton: {
+    width: "100%",
+    padding: "13px",
+    border: "none",
+    borderRadius: "9px",
+    background: "#16834a",
+    color: "#ffffff",
+    fontWeight: "800",
+    cursor: "pointer",
+  },
+
+  rejectButton: {
+    width: "100%",
+    padding: "13px",
+    border: "none",
+    borderRadius: "9px",
+    background: "#c62828",
+    color: "#ffffff",
+    fontWeight: "800",
+    cursor: "pointer",
+  },
+
+  blockedApproval: {
+    background: "#fff0f0",
+    color: "#9b2020",
+    border: "1px solid #e4a4a4",
+    padding: "12px",
+    borderRadius: "9px",
+    fontSize: "11px",
+    lineHeight: 1.6,
+  },
+
+  reviewMessage: {
+    marginTop: "12px",
+    padding: "10px",
+    background: "#ffffff",
+    border: "1px solid #b9cbbd",
+    borderRadius: "8px",
+    fontSize: "11px",
+    lineHeight: 1.5,
+    overflowWrap: "anywhere",
+  },
+
+  messageText: {
+    color: "#68766d",
+    fontSize: "11px",
+    lineHeight: 1.5,
+  },
+
+  reviewHistory: {
+    background: "#e8f3eb",
+    color: "#173522",
+    border: "1px solid #b9d3bf",
+    borderRadius: "10px",
+    padding: "12px",
+    marginTop: "14px",
+    fontSize: "11px",
+    lineHeight: 1.6,
   },
 
   ledgerStats: {

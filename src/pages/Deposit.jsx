@@ -1,12 +1,114 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { createWorker } from "tesseract.js";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { supabase } from "../lib/supabase";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 const BANK_DETAILS = {
   bank: "Wema Bank",
   accountName: "BASIRU BASIRAT DASOLA",
   accountNumber: "0243970500",
 };
+
+// ------------------------------------------
+// RECEIPT PROCESSING
+// ------------------------------------------
+
+async function prepareReceiptForOCR(file) {
+  if (file.type.startsWith("image/")) {
+    return URL.createObjectURL(file);
+  }
+
+  if (file.type === "application/pdf") {
+    const buffer = await file.arrayBuffer();
+
+    const pdf = await pdfjsLib.getDocument({
+      data: new Uint8Array(buffer),
+    }).promise;
+
+    if (!pdf.numPages) {
+      throw new Error("The PDF contains no readable pages.");
+    }
+
+    // First page is scanned. Multi-page scanning can be added later.
+    const page = await pdf.getPage(1);
+    const viewport = page.getViewport({ scale: 2 });
+
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+
+    if (!context) {
+      throw new Error("Unable to prepare receipt for scanning.");
+    }
+
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+
+    await page.render({
+      canvasContext: context,
+      viewport,
+    }).promise;
+
+    return canvas.toDataURL("image/png");
+  }
+
+  throw new Error("Unsupported receipt format.");
+}
+
+function extractReceiptFields(text) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const findValue = (patterns) => {
+    for (const line of lines) {
+      for (const pattern of patterns) {
+        const match = line.match(pattern);
+
+        if (match?.[1]?.trim()) {
+          return match[1].trim();
+        }
+      }
+    }
+
+    return "";
+  };
+
+  const senderName = findValue([
+    /(?:sender(?:'s)?\s*name|sender|depositor(?:'s)?\s*name|from\s*name|debit(?:ed)?\s*account\s*name)\s*[:\-]?\s*(.+)/i,
+    /(?:account\s*name)\s*[:\-]?\s*(.+)/i,
+  ]);
+
+  const amountText = findValue([
+    /(?:amount\s*transferred|transfer\s*amount|transaction\s*amount|amount)\s*[:\-]?\s*(?:NGN|₦|N)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+  ]);
+
+  const reference = findValue([
+    /(?:transaction\s*reference|transfer\s*reference|reference\s*(?:number|no\.?|id)?|session\s*id|session\s*reference|transaction\s*id)\s*[:\-]?\s*([A-Z0-9\-\/]+)/i,
+  ]);
+
+  return {
+    sender_name: senderName,
+    amount: amountText ? amountText.replace(/,/g, "") : "",
+    transaction_reference: reference,
+    raw_text: text,
+  };
+}
+
+function normalizeReference(value) {
+  return String(value || "")
+    .trim()
+    .replace(/\s+/g, "")
+    .toUpperCase();
+}
+
+// ------------------------------------------
+// MAIN COMPONENT
+// ------------------------------------------
 
 function Deposit() {
   const navigate = useNavigate();
@@ -17,6 +119,11 @@ function Deposit() {
   const [receipt, setReceipt] = useState(null);
 
   const [loading, setLoading] = useState(false);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrMessage, setOcrMessage] = useState("");
+  const [ocrFields, setOcrFields] = useState(null);
+  const [ocrConfidence, setOcrConfidence] = useState(null);
+
   const [historyLoading, setHistoryLoading] = useState(true);
   const [deposits, setDeposits] = useState([]);
   const [fileInputKey, setFileInputKey] = useState(0);
@@ -24,7 +131,12 @@ function Deposit() {
 
   useEffect(() => {
     loadDeposits();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ------------------------------------------
+  // LOAD DEPOSIT HISTORY
+  // ------------------------------------------
 
   const loadDeposits = async () => {
     setHistoryLoading(true);
@@ -43,7 +155,7 @@ function Deposit() {
       const { data, error } = await supabase
         .from("deposit_requests")
         .select(
-          "id, receipt_amount, credited_amount, sender_name, transfer_reference, status, review_note, created_at, review_deadline"
+          "id, receipt_amount, credited_amount, sender_name, transfer_reference, status, review_note, created_at, review_deadline, duplicate_reference_detected"
         )
         .eq("member_id", user.id)
         .order("created_at", { ascending: false });
@@ -63,11 +175,18 @@ function Deposit() {
     }
   };
 
-  const handleReceiptChange = (event) => {
+  // ------------------------------------------
+  // OCR RECEIPT READER
+  // ------------------------------------------
+
+  const handleReceiptChange = async (event) => {
     const selectedFile = event.target.files?.[0];
+
+    setMessage("");
 
     if (!selectedFile) {
       setReceipt(null);
+      setOcrFields(null);
       return;
     }
 
@@ -92,7 +211,89 @@ function Deposit() {
     }
 
     setReceipt(selectedFile);
+    setOcrLoading(true);
+    setOcrMessage("Preparing your receipt for automatic reading...");
+    setOcrFields(null);
+    setOcrConfidence(null);
+
+    let imageSource = null;
+    let worker = null;
+
+    try {
+      imageSource = await prepareReceiptForOCR(selectedFile);
+
+      setOcrMessage("Reading your bank receipt. Please wait...");
+
+      worker = await createWorker("eng");
+
+      const result = await worker.recognize(imageSource);
+
+      const extracted = extractReceiptFields(
+        result.data.text || ""
+      );
+
+      const confidence = Number(result.data.confidence || 0);
+
+      setOcrFields(extracted);
+      setOcrConfidence(confidence);
+
+      // Automatically populate the form from the receipt.
+      if (extracted.sender_name) {
+        setSenderName(extracted.sender_name);
+      }
+
+      if (extracted.amount) {
+        const parsedAmount = Number(extracted.amount);
+
+        if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
+          setAmount(String(parsedAmount));
+        }
+      }
+
+      if (extracted.transaction_reference) {
+        setTransferReference(
+          extracted.transaction_reference
+        );
+      }
+
+      const allFieldsFound =
+        Boolean(extracted.sender_name) &&
+        Boolean(extracted.amount) &&
+        Boolean(extracted.transaction_reference);
+
+      if (allFieldsFound && confidence >= 50) {
+        setOcrMessage(
+          "Receipt scanned successfully. Please verify the extracted information before submitting."
+        );
+      } else {
+        setOcrMessage(
+          "Some receipt information could not be read reliably. Please inspect the receipt and complete any missing fields."
+        );
+      }
+    } catch (error) {
+      console.error("RECEIPT OCR ERROR:", error);
+
+      setOcrMessage(
+        "Automatic receipt reading failed. You can enter the missing information manually."
+      );
+    } finally {
+      if (worker) {
+        await worker.terminate().catch((error) => {
+          console.error("OCR WORKER TERMINATION ERROR:", error);
+        });
+      }
+
+      if (imageSource?.startsWith("blob:")) {
+        URL.revokeObjectURL(imageSource);
+      }
+
+      setOcrLoading(false);
+    }
   };
+
+  // ------------------------------------------
+  // SUBMIT DEPOSIT
+  // ------------------------------------------
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -108,12 +309,12 @@ function Deposit() {
     }
 
     if (!cleanSenderName) {
-      alert("Please enter the sender's name.");
+      alert("Sender name could not be confirmed. Please check the receipt.");
       return;
     }
 
     if (!cleanReference) {
-      alert("Please enter the transfer reference.");
+      alert("Transfer reference could not be confirmed. Please check the receipt.");
       return;
     }
 
@@ -122,9 +323,15 @@ function Deposit() {
       return;
     }
 
+    if (ocrLoading) {
+      alert("Please wait for receipt scanning to finish.");
+      return;
+    }
+
     setLoading(true);
 
     let uploadedPath = null;
+    let submissionSucceeded = false;
 
     try {
       const {
@@ -176,27 +383,44 @@ function Deposit() {
       if (submitError) {
         console.error("DEPOSIT SUBMISSION ERROR:", submitError);
 
-        alert(
-          submitError.message ||
-            "Your deposit could not be submitted. Please try again."
-        );
+        if (
+          submitError.message?.includes(
+            "DUPLICATE_TRANSFER_REFERENCE"
+          )
+        ) {
+          alert(
+            "This transfer reference has already been submitted. Your deposit was not processed."
+          );
+        } else {
+          alert(
+            submitError.message ||
+              "Your deposit could not be submitted. Please try again."
+          );
+        }
 
         return;
       }
 
       if (!depositId) {
-        alert("The deposit submission could not be confirmed. Please contact the administrator.");
+        alert(
+          "The deposit submission could not be confirmed. Please contact the administrator."
+        );
         return;
       }
+
+      submissionSucceeded = true;
 
       setAmount("");
       setSenderName("");
       setTransferReference("");
       setReceipt(null);
+      setOcrFields(null);
+      setOcrConfidence(null);
+      setOcrMessage("");
       setFileInputKey((previous) => previous + 1);
 
       setMessage(
-        "Your deposit receipt has been submitted successfully. It is awaiting Treasurer verification."
+        "Your receipt has been submitted successfully. It is awaiting Treasurer verification."
       );
 
       await loadDeposits();
@@ -207,9 +431,27 @@ function Deposit() {
         "Something went wrong while submitting your deposit. Please check your deposit history before trying again."
       );
     } finally {
+      // Remove an uploaded file if the database rejected submission.
+      if (uploadedPath && !submissionSucceeded) {
+        const { error: removeError } = await supabase.storage
+          .from("deposit-receipts")
+          .remove([uploadedPath]);
+
+        if (removeError) {
+          console.error(
+            "FAILED TO REMOVE UNLINKED RECEIPT:",
+            removeError
+          );
+        }
+      }
+
       setLoading(false);
     }
   };
+
+  // ------------------------------------------
+  // FORMATTING
+  // ------------------------------------------
 
   const formatMoney = (value) =>
     `₦${Number(value || 0).toLocaleString("en-NG", {
@@ -247,9 +489,14 @@ function Deposit() {
     };
   };
 
+  // ------------------------------------------
+  // USER INTERFACE
+  // ------------------------------------------
+
   return (
     <div style={styles.page}>
       <div style={styles.container}>
+
         <button
           style={styles.back}
           onClick={() => navigate("/dashboard")}
@@ -261,8 +508,11 @@ function Deposit() {
 
         <p style={styles.text}>
           Transfer money to the official CHSDOSA Cooperative bank
-          account, then submit your receipt for verification.
+          account, upload your receipt and allow the system to
+          automatically read your transaction information.
         </p>
+
+        {/* BANK DETAILS */}
 
         <div style={styles.bankCard}>
           <h2 style={styles.bankHeading}>Official Bank Details</h2>
@@ -299,55 +549,30 @@ function Deposit() {
           </div>
 
           <p style={styles.warning}>
-            Make your transfer to this account only. Keep your transfer
-            receipt until your deposit has been verified.
+            Make your transfer to this account only. Keep your
+            transfer receipt until your deposit has been verified.
           </p>
         </div>
 
+        {/* DEPOSIT FORM */}
+
         <form style={styles.card} onSubmit={handleSubmit}>
-          <h2 style={styles.cardHeading}>Submit Transfer Receipt</h2>
+          <h2 style={styles.cardHeading}>
+            Submit Transfer Receipt
+          </h2>
 
-          <label style={styles.label}>Amount Transferred (₦)</label>
+          <div style={styles.ocrNotice}>
+            <strong>Automatic Receipt Reading</strong>
+            <p>
+              Upload your bank receipt. The system will automatically
+              extract your sender name, transferred amount and
+              transaction reference.
+            </p>
+          </div>
 
-          <input
-            type="number"
-            min="0.01"
-            step="0.01"
-            placeholder="Enter amount"
-            value={amount}
-            onChange={(event) => setAmount(event.target.value)}
-            style={styles.input}
-            required
-            disabled={loading}
-          />
-
-          <label style={styles.label}>Sender's Account Name</label>
-
-          <input
-            type="text"
-            placeholder="Name shown on bank transfer"
-            value={senderName}
-            onChange={(event) => setSenderName(event.target.value)}
-            style={styles.input}
-            required
-            disabled={loading}
-          />
-
-          <label style={styles.label}>Transfer Reference</label>
-
-          <input
-            type="text"
-            placeholder="Enter bank transfer reference"
-            value={transferReference}
-            onChange={(event) =>
-              setTransferReference(event.target.value)
-            }
-            style={styles.input}
-            required
-            disabled={loading}
-          />
-
-          <label style={styles.label}>Upload Transfer Receipt</label>
+          <label style={styles.label}>
+            Upload Transfer Receipt
+          </label>
 
           <input
             key={fileInputKey}
@@ -356,7 +581,7 @@ function Deposit() {
             onChange={handleReceiptChange}
             style={styles.fileInput}
             required
-            disabled={loading}
+            disabled={loading || ocrLoading}
           />
 
           {receipt && (
@@ -367,7 +592,104 @@ function Deposit() {
 
           <p style={styles.smallText}>
             Accepted formats: JPG, PNG and PDF. Maximum size: 5 MB.
+            For PDF receipts, the first page is scanned.
           </p>
+
+          {ocrLoading && (
+            <div style={styles.message}>
+              <span style={styles.spinner}>⏳</span>
+              Reading your bank receipt. Please wait...
+            </div>
+          )}
+
+          {ocrMessage && !ocrLoading && (
+            <div style={styles.message}>
+              {ocrMessage}
+            </div>
+          )}
+
+          {ocrFields && (
+            <div style={styles.ocrResult}>
+              <h3 style={styles.ocrHeading}>
+                Receipt Reading Results
+              </h3>
+
+              <p style={styles.ocrLine}>
+                <strong>Sender:</strong>{" "}
+                {ocrFields.sender_name || "Not detected"}
+              </p>
+
+              <p style={styles.ocrLine}>
+                <strong>Amount:</strong>{" "}
+                {ocrFields.amount
+                  ? formatMoney(ocrFields.amount)
+                  : "Not detected"}
+              </p>
+
+              <p style={styles.ocrLine}>
+                <strong>Reference:</strong>{" "}
+                {ocrFields.transaction_reference || "Not detected"}
+              </p>
+
+              <p style={styles.ocrLine}>
+                <strong>OCR Confidence:</strong>{" "}
+                {ocrConfidence !== null
+                  ? `${ocrConfidence.toFixed(1)}%`
+                  : "Unavailable"}
+              </p>
+
+              <p style={styles.ocrHelp}>
+                Check the extracted information against your original
+                bank receipt. You can correct any mistakes below.
+              </p>
+            </div>
+          )}
+
+          <label style={styles.label}>
+            Amount Transferred (₦)
+          </label>
+
+          <input
+            type="number"
+            min="0.01"
+            step="0.01"
+            placeholder="Automatically read from receipt"
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
+            style={styles.input}
+            required
+            disabled={loading}
+          />
+
+          <label style={styles.label}>
+            Sender's Account Name
+          </label>
+
+          <input
+            type="text"
+            placeholder="Automatically read from receipt"
+            value={senderName}
+            onChange={(event) => setSenderName(event.target.value)}
+            style={styles.input}
+            required
+            disabled={loading}
+          />
+
+          <label style={styles.label}>
+            Transfer Reference
+          </label>
+
+          <input
+            type="text"
+            placeholder="Automatically read from receipt"
+            value={transferReference}
+            onChange={(event) =>
+              setTransferReference(event.target.value)
+            }
+            style={styles.input}
+            required
+            disabled={loading}
+          />
 
           {message && (
             <div style={styles.message}>
@@ -379,26 +701,40 @@ function Deposit() {
             type="submit"
             style={{
               ...styles.button,
-              opacity: loading ? 0.6 : 1,
+              opacity: loading || ocrLoading ? 0.6 : 1,
             }}
-            disabled={loading}
+            disabled={loading || ocrLoading}
           >
-            {loading ? "SUBMITTING RECEIPT..." : "SUBMIT DEPOSIT"}
+            {ocrLoading
+              ? "READING RECEIPT..."
+              : loading
+                ? "SUBMITTING RECEIPT..."
+                : "SUBMIT DEPOSIT"}
           </button>
         </form>
 
+        {/* DEPOSIT HISTORY */}
+
         <div style={styles.historySection}>
-          <h2 style={styles.sectionHeading}>My Deposit History</h2>
+          <h2 style={styles.sectionHeading}>
+            My Deposit History
+          </h2>
 
           {historyLoading ? (
-            <p style={styles.text}>Loading deposit history...</p>
+            <p style={styles.text}>
+              Loading deposit history...
+            </p>
           ) : deposits.length === 0 ? (
-            <p style={styles.text}>You have not submitted any deposits yet.</p>
+            <p style={styles.text}>
+              You have not submitted any deposits yet.
+            </p>
           ) : (
             deposits.map((deposit) => (
               <div key={deposit.id} style={styles.historyCard}>
                 <div style={styles.historyTop}>
-                  <strong>{formatMoney(deposit.receipt_amount)}</strong>
+                  <strong>
+                    {formatMoney(deposit.receipt_amount)}
+                  </strong>
 
                   <span
                     style={{
@@ -437,17 +773,32 @@ function Deposit() {
                   </p>
                 )}
 
-                {deposit.review_note && (
-                  <p style={styles.reviewNote}>
-                    Treasurer's note: {deposit.review_note}
+                {deposit.duplicate_reference_detected && (
+                  <p style={styles.duplicateWarning}>
+                    This deposit has been flagged for duplicate
+                    transaction-reference investigation.
                   </p>
                 )}
 
-                {deposit.review_deadline && deposit.status === "pending" && (
-                  <p style={styles.smallText}>
-                    Review deadline: {formatDate(deposit.review_deadline)}
+                {deposit.status === "failed" && (
+                  <p style={styles.historyText}>
+                    This deposit was not credited.
                   </p>
                 )}
+
+                {deposit.review_note && (
+                  <p style={styles.reviewNote}>
+                    Review note: {deposit.review_note}
+                  </p>
+                )}
+
+                {deposit.review_deadline &&
+                  deposit.status === "pending" && (
+                    <p style={styles.smallText}>
+                      Review deadline:{" "}
+                      {formatDate(deposit.review_deadline)}
+                    </p>
+                  )}
               </div>
             ))
           )}
@@ -465,6 +816,10 @@ function Deposit() {
     </div>
   );
 }
+
+// ------------------------------------------
+// STYLES
+// ------------------------------------------
 
 const styles = {
   page: {
@@ -586,6 +941,43 @@ const styles = {
     fontSize: "19px",
   },
 
+  ocrNotice: {
+    background: "var(--surface-soft)",
+    border: "1px solid var(--border)",
+    borderRadius: "9px",
+    padding: "13px",
+    fontSize: "13px",
+    lineHeight: "1.6",
+    color: "var(--text)",
+  },
+
+  ocrHeading: {
+    color: "var(--heading)",
+    fontSize: "16px",
+    marginTop: "0",
+  },
+
+  ocrResult: {
+    background: "var(--surface-soft)",
+    border: "1px solid var(--border)",
+    borderRadius: "10px",
+    padding: "14px",
+    marginTop: "14px",
+  },
+
+  ocrLine: {
+    fontSize: "13px",
+    lineHeight: "1.5",
+    overflowWrap: "anywhere",
+    color: "var(--text)",
+  },
+
+  ocrHelp: {
+    fontSize: "12px",
+    lineHeight: "1.6",
+    color: "var(--muted)",
+  },
+
   label: {
     display: "block",
     marginTop: "16px",
@@ -638,6 +1030,19 @@ const styles = {
     fontSize: "13px",
     lineHeight: "1.5",
     marginTop: "16px",
+  },
+
+  spinner: {
+    marginRight: "7px",
+  },
+
+  duplicateWarning: {
+    background: "#fdeaea",
+    color: "#b42318",
+    padding: "10px",
+    borderRadius: "7px",
+    fontSize: "12px",
+    lineHeight: "1.5",
   },
 
   button: {
