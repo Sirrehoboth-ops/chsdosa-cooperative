@@ -11,6 +11,8 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import { ThemeProvider } from "./context/ThemeContext";
 import OfficerPortal from "./pages/OfficerPortal";
+import OfficerFunctions from "./pages/OfficerFunctions";
+
 import Notifications from "./pages/Notifications";
 import Deposit from "./pages/Deposit";
 import Transactions from "./pages/Transactions";
@@ -582,14 +584,19 @@ function Welcome() {
         />
 
         <Route
-  path="/officer-portal"
-  element={<OfficerPortal />}
-/>
+          path="/officer-portal"
+          element={<OfficerPortal />}
+        />
+
+       <Route
+       path="/officer-functions"
+       element={<OfficerFunctions />}
+      />
 
         <Route
          path="/notifications"
          element={<Notifications />}
-        />
+      />
 
         <Route
           path="/deposit"
