@@ -5,6 +5,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 
+import AppUpdatePrompt from "./components/AppUpdatePrompt";
 import Register from "./pages/Register";
 import VerifyCode from "./pages/VerifyCode";
 import Login from "./pages/Login";
@@ -525,160 +526,154 @@ function Welcome() {
   );
 }
 
+
 /* =========================
    APP ROUTES
 ========================= */
 
-  function App() {
-   return (
-     <ThemeProvider>
+function App() {
+  return (
+    <ThemeProvider>
       <HashRouter>
+
+        <AppUpdatePrompt />
+
         <Routes>
 
-        <Route
-          path="/"
-          element={<Welcome />}
-        />
+          <Route
+            path="/"
+            element={<Welcome />}
+          />
 
-        <Route
-          path="/register"
-          element={<Register />}
-        />
+          <Route
+            path="/register"
+            element={<Register />}
+          />
 
-        <Route
-          path="/verify-code"
-          element={<VerifyCode />}
-        />
+          <Route
+            path="/verify-code"
+            element={<VerifyCode />}
+          />
 
-        <Route
-          path="/login"
-          element={<Login />}
-        />
+          <Route
+            path="/login"
+            element={<Login />}
+          />
 
-        {/* =========================
-            GENERAL ADMINISTRATION
-        ========================= */}
+          {/* GENERAL ADMINISTRATION */}
 
-        <Route
-          path="/admin-login"
-          element={<AdminLogin />}
-        />
+          <Route
+            path="/admin-login"
+            element={<AdminLogin />}
+          />
 
-        <Route
-          path="/admin-dashboard"
-          element={<AdminDashboard />}
-        />
+          <Route
+            path="/admin-dashboard"
+            element={<AdminDashboard />}
+          />
 
-        {/* =========================
-            MEMBER DASHBOARD
-        ========================= */}
+          <Route
+            path="/admin-members"
+            element={<AdminMembers />}
+          />
 
-        <Route
-          path="/admin-members"
-          element={<AdminMembers />}
-        />
+          {/* MEMBER DASHBOARD */}
 
-        <Route
-          path="/dashboard"
-          element={<Dashboard />}
-        />
+          <Route
+            path="/dashboard"
+            element={<Dashboard />}
+          />
 
-        <Route
-          path="/officer-portal"
-          element={<OfficerPortal />}
-        />
+          <Route
+            path="/officer-portal"
+            element={<OfficerPortal />}
+          />
 
-       <Route
-       path="/officer-functions"
-       element={<OfficerFunctions />}
-      />
+          <Route
+            path="/officer-functions"
+            element={<OfficerFunctions />}
+          />
 
-        <Route
-         path="/notifications"
-         element={<Notifications />}
-      />
+          <Route
+            path="/notifications"
+            element={<Notifications />}
+          />
 
-        <Route
-          path="/deposit"
-          element={<Deposit />}
-        />
+          <Route
+            path="/deposit"
+            element={<Deposit />}
+          />
 
-        <Route
-          path="/transactions"
-          element={<Transactions />}
-        />
+          <Route
+            path="/transactions"
+            element={<Transactions />}
+          />
 
-        {/* =========================
-            CHSDOSA PROFILE
-        ========================= */}
+          {/* CHSDOSA PROFILE */}
 
-        <Route
-          path="/profile"
-          element={<Profile />}
-        />
+          <Route
+            path="/profile"
+            element={<Profile />}
+          />
 
-        {/* =========================
-            REGIME MEMBERS
-        ========================= */}
+          {/* REGIME MEMBERS */}
 
-        <Route
-          path="/regime-members"
-          element={<RegimeMembers />}
-        />
+          <Route
+            path="/regime-members"
+            element={<RegimeMembers />}
+          />
 
-        {/* =========================
-            LIMITED MEMBER PROFILE
-        ========================= */}
+          <Route
+            path="/regime-members/:memberId"
+            element={<MemberProfile />}
+          />
 
-        <Route
-          path="/regime-members/:memberId"
-          element={<MemberProfile />}
-        />
+          {/* CHSDOSA MEETING */}
 
-        {/* =========================
-            CHSDOSA MEETING
-        ========================= */}
+          <Route
+            path="/meeting"
+            element={<Meeting />}
+          />
 
-        <Route
-          path="/meeting"
-          element={<Meeting />}
-        />
+          {/* LOAN MANAGEMENT */}
 
-        <Route
-         path="/loan" 
-         element={<Loan />}
-        />
+          <Route
+            path="/loan"
+            element={<Loan />}
+          />
 
-        <Route
-         path="/loan/apply"
-         element={<LoanApplication />}
-        />
+          <Route
+            path="/loan/apply"
+            element={<LoanApplication />}
+          />
 
-        <Route
-         path="/loan/agreement"
-        element={<LoanAgreement />}
-        />
+          <Route
+            path="/loan/agreement"
+            element={<LoanAgreement />}
+          />
 
-        <Route
-         path="/loan/guarantors"
-         element={<LoanGuarantors />}
-        />
+          <Route
+            path="/loan/guarantors"
+            element={<LoanGuarantors />}
+          />
 
-        <Route
-         path="/loan/guarantor-request/:loanId"
-         element={<LoanGuarantorRequest />}
-        />
+          <Route
+            path="/loan/guarantor-request/:loanId"
+            element={<LoanGuarantorRequest />}
+          />
 
-        <Route
-         path="/loan/submission"
-         element={<LoanSubmission />}
-        />
+          <Route
+            path="/loan/submission"
+            element={<LoanSubmission />}
+          />
 
-     </Routes>
+        </Routes>
+
       </HashRouter>
     </ThemeProvider>
   );
 }
+
 
 /* =========================
    STYLES
