@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useTheme } from "../context/ThemeContext";
 
-const APP_LOGO = "/chsdosa-cooperative/chsdosa-icon.png";
+const APP_LOGO = "/chdosa-cooperative/chsdosa-icon.png";
 
 function Dashboard() {
   const navigate = useNavigate();
@@ -1080,42 +1080,6 @@ function Dashboard() {
             </div>
           )}
 
-        {/* QUICK ACTIONS */}
-        <div style={styles.sectionHeader}>
-          <h3
-            style={{
-              ...styles.sectionTitle,
-              color: darkMode ? "#ffffff" : "#173522",
-            }}
-          >
-            Quick Actions
-          </h3>
-        </div>
-
-        <div style={styles.grid}>
-          {[
-            { icon: "💰", label: "Deposit", path: "/deposit" },
-            { icon: "📊", label: "Transactions", path: "/transactions" },
-            { icon: "🤝", label: "Contributions", path: "/contributions" },
-            { icon: "👤", label: "My Profile", path: "/profile" },
-            { icon: "📅", label: "Meetings", path: "/meeting" },
-            { icon: "📋", label: "Loan", path: "/loan" },
-          ].map((item) => (
-            <button
-              key={item.label}
-              style={{
-                ...styles.menu,
-                background: darkMode ? "#10251a" : "#ffffff",
-                color: darkMode ? "#ffffff" : "#173522",
-              }}
-              onClick={() => navigate(item.path)}
-            >
-              <span style={styles.icon}>{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-
         {/* BOTTOM NAVIGATION */}
         <div
           style={{
@@ -1125,7 +1089,10 @@ function Dashboard() {
           }}
         >
           <button
-            style={styles.navButtonActive}
+            style={{
+              ...styles.navButtonActive,
+              color: darkMode ? "#f4c84d" : "#176b3a",
+            }}
             onClick={() =>
               window.scrollTo({ top: 0, behavior: "smooth" })
             }
@@ -1139,10 +1106,22 @@ function Dashboard() {
               ...styles.navButton,
               color: darkMode ? "#b7c8bd" : "#6b786f",
             }}
-            onClick={() => navigate("/transactions")}
+            onClick={() => navigate("/contributions")}
           >
-            <span>↕</span>
-            <small>Transactions</small>
+            <span>🤝</span>
+            <small>Contribution</small>
+          </button>
+
+          <button
+            style={{
+              ...styles.navButtonLoan,
+              background: darkMode ? "#d6ad3a" : "#176b3a",
+              color: "#ffffff",
+            }}
+            onClick={() => navigate("/loan")}
+          >
+            <span>💰</span>
+            <small>Loan</small>
           </button>
 
           <button
@@ -1186,7 +1165,7 @@ const styles = {
   page: {
     width: "100%",
     minHeight: "100vh",
-    padding: "15px 12px 100px",
+    padding: "15px 12px 110px",
     boxSizing: "border-box",
     position: "relative",
     overflowX: "hidden",
@@ -1579,39 +1558,6 @@ const styles = {
     cursor: "pointer",
   },
 
-  sectionHeader: {
-    marginBottom: "8px",
-  },
-
-  sectionTitle: {
-    margin: 0,
-    fontSize: "16px",
-  },
-
-  grid: {
-    display: "grid",
-    gridTemplateColumns: "1fr 1fr",
-    gap: "10px",
-  },
-
-  menu: {
-    padding: "16px 9px",
-    border: "1px solid rgba(100,120,105,0.12)",
-    borderRadius: "15px",
-    fontSize: "12px",
-    cursor: "pointer",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: "6px",
-    boxShadow: "0 5px 15px rgba(0,0,0,0.04)",
-    transition: "transform 0.2s ease",
-  },
-
-  icon: {
-    fontSize: "24px",
-  },
-
   bottomNav: {
     position: "fixed",
     bottom: "10px",
@@ -1623,7 +1569,8 @@ const styles = {
     borderRadius: "17px",
     border: "1px solid",
     display: "grid",
-    gridTemplateColumns: "repeat(4, 1fr)",
+    gridTemplateColumns: "repeat(5, 1fr)",
+    alignItems: "center",
     boxShadow: "0 8px 30px rgba(0,0,0,0.13)",
     zIndex: 20,
   },
@@ -1634,22 +1581,42 @@ const styles = {
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
+    justifyContent: "center",
     gap: "3px",
     fontSize: "18px",
     cursor: "pointer",
+    padding: "5px 0",
   },
 
   navButtonActive: {
     border: "none",
     background: "transparent",
-    color: "#176b3a",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
+    justifyContent: "center",
     gap: "3px",
     fontSize: "18px",
     fontWeight: "800",
     cursor: "pointer",
+    padding: "5px 0",
+  },
+
+  navButtonLoan: {
+    border: "none",
+    borderRadius: "15px",
+    minHeight: "62px",
+    marginTop: "-25px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "3px",
+    fontSize: "21px",
+    fontWeight: "900",
+    cursor: "pointer",
+    boxShadow: "0 6px 16px rgba(0,0,0,0.22)",
+    padding: "7px 2px",
   },
 
   footer: {
@@ -1657,15 +1624,6 @@ const styles = {
     fontSize: "9px",
     lineHeight: 1.5,
     margin: "12px 18px 0",
-  },
-
-  returnSplash: {
-    minHeight: "100vh",
-    display: "flex",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: "20px",
-    boxSizing: "border-box",
   },
 
   splashContent: {
