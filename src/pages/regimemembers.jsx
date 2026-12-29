@@ -21,7 +21,9 @@ export default function RegimeMembers() {
     loadRegimeMembers();
 
     const handleThemeChange = () => {
-      setDarkMode(localStorage.getItem("chsdosa-dark-mode") === "true");
+      setDarkMode(
+        localStorage.getItem("chsdosa-dark-mode") === "true"
+      );
     };
 
     window.addEventListener("storage", handleThemeChange);
@@ -50,11 +52,11 @@ export default function RegimeMembers() {
 
       setUser(user);
 
+      // Load only the information needed for the current member.
+      // Member ID numbers are deliberately excluded.
       const { data: member, error: memberError } = await supabase
         .from("members")
-        .select(
-          "id, full_name, member_number, regime, avatar_url"
-        )
+        .select("id, full_name, regime, avatar_url")
         .eq("id", user.id)
         .single();
 
@@ -68,12 +70,11 @@ export default function RegimeMembers() {
         return;
       }
 
+      // Load regime members without retrieving member numbers.
       const { data: regimeMembers, error: membersError } =
         await supabase
           .from("members")
-          .select(
-            "id, full_name, member_number, regime, avatar_url"
-          )
+          .select("id, full_name, regime, avatar_url")
           .eq("regime", member.regime)
           .order("full_name", { ascending: true });
 
@@ -90,21 +91,16 @@ export default function RegimeMembers() {
     }
   }
 
+  // Search by member name only.
   const filteredMembers = useMemo(() => {
     const value = search.trim().toLowerCase();
 
     if (!value) return members;
 
     return members.filter((member) =>
-      [
-        member.full_name,
-        member.member_number,
-        member.regime,
-      ]
-        .filter(Boolean)
-        .some((field) =>
-          field.toLowerCase().includes(value)
-        )
+      (member.full_name || "")
+        .toLowerCase()
+        .includes(value)
     );
   }, [members, search]);
 
@@ -268,9 +264,7 @@ export default function RegimeMembers() {
 
                 <div style={styles.memberCount}>
                   {members.length}{" "}
-                  {members.length === 1
-                    ? "member"
-                    : "members"}
+                  {members.length === 1 ? "member" : "members"}
                 </div>
               </div>
             </section>
@@ -374,8 +368,7 @@ export default function RegimeMembers() {
                             <div
                               style={{
                                 ...styles.initialAvatar,
-                                background:
-                                  theme.avatarFallback,
+                                background: theme.avatarFallback,
                                 color: theme.secondary,
                               }}
                             >
@@ -391,8 +384,7 @@ export default function RegimeMembers() {
                               color: theme.text,
                             }}
                           >
-                            {member.full_name ||
-                              "CHSDOSA Member"}
+                            {member.full_name || "CHSDOSA Member"}
 
                             {isMe && (
                               <span
@@ -405,16 +397,6 @@ export default function RegimeMembers() {
                                 YOU
                               </span>
                             )}
-                          </div>
-
-                          <div
-                            style={{
-                              ...styles.memberNumber,
-                              color: theme.secondary,
-                            }}
-                          >
-                            {member.member_number ||
-                              "Member ID unavailable"}
                           </div>
 
                           <div
@@ -435,14 +417,14 @@ export default function RegimeMembers() {
                             color: theme.text,
                           }}
                           onClick={() => {
-                            if (isMe) {
-                              navigate("/profile");
-                            } else {
-                              alert(
-                                `${member.full_name || "Member"} profile/chat will be connected here.`
-                              );
-                            }
-                          }}
+  if (isMe) {
+    navigate("/profile");
+  } else {
+    navigate(
+      `/profile?member=${encodeURIComponent(member.id)}`
+    );
+  }
+}}
                         >
                           ›
                         </button>
@@ -464,8 +446,7 @@ const styles = {
     minHeight: "100vh",
     fontFamily:
       "Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-    transition:
-      "background 0.25s ease, color 0.25s ease",
+    transition: "background 0.25s ease, color 0.25s ease",
   },
 
   header: {
@@ -525,11 +506,9 @@ const styles = {
     gap: 14,
     padding: 17,
     borderRadius: 22,
-    background:
-      "linear-gradient(135deg, #172033, #263b5a)",
+    background: "linear-gradient(135deg, #172033, #263b5a)",
     color: "#ffffff",
-    boxShadow:
-      "0 10px 30px rgba(23,32,51,0.14)",
+    boxShadow: "0 10px 30px rgba(23,32,51,0.14)",
     marginBottom: 16,
   },
 
@@ -632,8 +611,7 @@ const styles = {
     padding: 12,
     border: "1px solid",
     borderRadius: 19,
-    boxShadow:
-      "0 5px 18px rgba(23,32,51,0.05)",
+    boxShadow: "0 5px 18px rgba(23,32,51,0.05)",
   },
 
   avatarWrap: {
@@ -680,11 +658,6 @@ const styles = {
     fontWeight: 900,
     padding: "3px 6px",
     borderRadius: 8,
-  },
-
-  memberNumber: {
-    fontSize: 11,
-    marginTop: 4,
   },
 
   regimeText: {
@@ -756,8 +729,7 @@ const styles = {
     height: 30,
     borderRadius: "50%",
     border: "3px solid",
-    animation:
-      "chsdosaSpin 0.8s linear infinite",
+    animation: "chsdosaSpin 0.8s linear infinite",
     marginBottom: 12,
   },
 };

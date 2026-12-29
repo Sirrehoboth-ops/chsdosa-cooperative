@@ -10,6 +10,7 @@ import Register from "./pages/Register";
 import VerifyCode from "./pages/VerifyCode";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
+import Chat from "./pages/Chat";
 import { ThemeProvider } from "./context/ThemeContext";
 import OfficerPortal from "./pages/OfficerPortal";
 import OfficerFunctions from "./pages/OfficerFunctions";
@@ -583,6 +584,11 @@ function App() {
             path="/dashboard"
             element={<Dashboard />}
           />
+
+          <Route
+  path="/chat"
+  element={<Chat />}
+/>
 
           <Route
             path="/officer-portal"
