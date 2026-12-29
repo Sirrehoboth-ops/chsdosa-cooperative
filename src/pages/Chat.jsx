@@ -13,7 +13,6 @@ function Chat() {
   const [messages, setMessages] = useState([]);
   const [messageText, setMessageText] = useState("");
 
-  // Membership-number search
   const [search, setSearch] = useState("");
   const [searchResult, setSearchResult] = useState(null);
   const [searching, setSearching] = useState(false);
@@ -48,8 +47,7 @@ function Chat() {
     (c) => c.status === "accepted"
   );
 
-  // Load members visible under the existing members-table RLS policies.
-  // Members found through the secure search RPC are added separately.
+  // Load members visible under existing RLS policies.
   const loadMembers = useCallback(async (userId) => {
     const { data, error } = await supabase
       .from("members")
@@ -65,6 +63,7 @@ function Chat() {
     setMembers(data || []);
   }, []);
 
+  // Load conversations.
   const loadConversations = useCallback(async (userId) => {
     const { data, error } = await supabase
       .from("conversations")
@@ -83,6 +82,7 @@ function Chat() {
     return rows;
   }, []);
 
+  // Load messages.
   const loadMessages = useCallback(async (conversationId) => {
     const { data, error } = await supabase
       .from("messages")
@@ -99,7 +99,7 @@ function Chat() {
     setMessages(data || []);
   }, []);
 
-  // Initialise chat
+  // Initialise chat.
   useEffect(() => {
     let active = true;
 
@@ -134,7 +134,84 @@ function Chat() {
     };
   }, [loadMembers, loadConversations]);
 
-  // Live conversation updates
+  // Load profiles of conversation partners.
+  // This also retrieves cross-regime profiles through the secure RPC.
+  useEffect(() => {
+    if (!myId || conversations.length === 0) return;
+
+    const otherMemberIds = [
+      ...new Set(
+        conversations
+          .map((conversation) =>
+            conversation.user_one === myId
+              ? conversation.user_two
+              : conversation.user_one
+          )
+          .filter(Boolean)
+      ),
+    ];
+
+    const missingIds = otherMemberIds.filter(
+      (id) => !members.some((member) => member.id === id)
+    );
+
+    if (missingIds.length === 0) return;
+
+    let active = true;
+
+    async function loadChatProfiles() {
+      const results = await Promise.all(
+        missingIds.map((memberId) =>
+          supabase.rpc("get_chat_member_profile", {
+            target_member_id: memberId,
+          })
+        )
+      );
+
+      if (!active) return;
+
+      const profiles = [];
+
+      results.forEach(({ data, error }) => {
+        if (error) {
+          console.error("Chat profile lookup error:", error);
+          return;
+        }
+
+        const profile = Array.isArray(data) ? data[0] : null;
+
+        if (profile) profiles.push(profile);
+      });
+
+      if (profiles.length > 0) {
+        setMembers((previous) => {
+          const updated = [...previous];
+
+          profiles.forEach((profile) => {
+            const index = updated.findIndex(
+              (member) => member.id === profile.id
+            );
+
+            if (index >= 0) {
+              updated[index] = { ...updated[index], ...profile };
+            } else {
+              updated.push(profile);
+            }
+          });
+
+          return updated;
+        });
+      }
+    }
+
+    loadChatProfiles();
+
+    return () => {
+      active = false;
+    };
+  }, [myId, conversations, members]);
+
+  // Live conversation updates.
   useEffect(() => {
     if (!myId) return;
 
@@ -156,7 +233,7 @@ function Chat() {
     };
   }, [myId, loadConversations]);
 
-  // Live message updates
+  // Live message updates.
   useEffect(() => {
     if (!selectedConversation?.id) {
       setMessages([]);
@@ -194,12 +271,12 @@ function Chat() {
     };
   }, [selectedConversation?.id, loadMessages]);
 
-  // Scroll to latest message
+  // Scroll to latest message.
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Open requested member conversation when available
+  // Open requested member conversation.
   useEffect(() => {
     if (!requestedMemberId || !myId) return;
 
@@ -212,7 +289,7 @@ function Chat() {
     if (existing) setSelectedConversation(existing);
   }, [requestedMemberId, myId, conversations]);
 
-  // SEARCH BY MEMBERSHIP NUMBER ONLY
+  // Search by membership number only.
   async function searchMemberByNumber(event) {
     event.preventDefault();
 
@@ -254,19 +331,23 @@ function Chat() {
 
       setSearchResult(foundMember);
 
-      // Add the searched member to the local member information.
       setMembers((previous) => {
         const exists = previous.some(
           (member) => member.id === foundMember.id
         );
 
-        if (exists) return previous;
+        if (exists) {
+          return previous.map((member) =>
+            member.id === foundMember.id
+              ? { ...member, ...foundMember }
+              : member
+          );
+        }
 
         return [...previous, foundMember];
       });
     } catch (error) {
       console.error("Member search error:", error);
-
       setNotice(
         error.message || "Unable to search for this member."
       );
@@ -275,7 +356,7 @@ function Chat() {
     }
   }
 
-  // Send connection request
+  // Send connection request.
   async function sendChatRequest(memberId) {
     setNotice("");
     setRequesting(memberId);
@@ -298,7 +379,7 @@ function Chat() {
     }
   }
 
-  // Accept or decline connection request
+  // Accept or decline connection request.
   async function respondToRequest(conversationId, decision) {
     setNotice("");
     setResponding(conversationId);
@@ -361,7 +442,7 @@ function Chat() {
     }
   }
 
-  // Send message
+  // Send message.
   async function sendMessage(event) {
     event.preventDefault();
 
@@ -372,7 +453,9 @@ function Chat() {
       !selectedConversation ||
       selectedConversation.status !== "accepted" ||
       sending
-    ) return;
+    ) {
+      return;
+    }
 
     setSending(true);
 
@@ -424,7 +507,6 @@ function Chat() {
     });
   }
 
-  // Find conversation associated with searched member
   const existingSearchConversation = searchResult
     ? conversations.find(
         (conversation) =>
@@ -569,9 +651,22 @@ function Chat() {
 
             return (
               <div key={conversation.id} style={styles.requestCard}>
-                <strong>
-                  {member?.full_name || "CHSDOSA Member"}
-                </strong>
+                <div style={styles.requestMember}>
+                  <div style={styles.avatar}>
+                    {member?.avatar_url ? (
+                      <img
+                        src={member.avatar_url}
+                        alt=""
+                        style={styles.avatarImage}
+                      />
+                    ) : (
+                      (member?.full_name || "M").charAt(0).toUpperCase()
+                    )}
+                  </div>
+                  <strong>
+                    {member?.full_name || "CHSDOSA Member"}
+                  </strong>
+                </div>
 
                 <p style={styles.smallText}>
                   Wants to connect with you.
@@ -642,9 +737,7 @@ function Chat() {
                   <strong>
                     {member?.full_name || "CHSDOSA Member"}
                   </strong>
-                  <span>
-                    {member?.member_number || "Accepted chat"}
-                  </span>
+                  <span>Tap to open conversation</span>
                 </div>
               </button>
             );
@@ -665,9 +758,22 @@ function Chat() {
 
             return (
               <div key={conversation.id} style={styles.pendingCard}>
-                <strong>
-                  {member?.full_name || "CHSDOSA Member"}
-                </strong>
+                <div style={styles.requestMember}>
+                  <div style={styles.avatar}>
+                    {member?.avatar_url ? (
+                      <img
+                        src={member.avatar_url}
+                        alt=""
+                        style={styles.avatarImage}
+                      />
+                    ) : (
+                      (member?.full_name || "M").charAt(0).toUpperCase()
+                    )}
+                  </div>
+                  <strong>
+                    {member?.full_name || "CHSDOSA Member"}
+                  </strong>
+                </div>
                 <span style={styles.pendingText}>
                   Waiting for acceptance
                 </span>
@@ -675,7 +781,6 @@ function Chat() {
             );
           })}
 
-          {/* MEMBERSHIP NUMBER SEARCH */}
           <div style={styles.connectSection}>
             <h3 style={styles.connectTitle}>
               👥 Connect with Members
@@ -711,15 +816,30 @@ function Chat() {
             {searchResult && (
               <div className="chsdosa-search-result">
                 <div style={styles.searchMemberInfo}>
-                  <strong>{searchResult.full_name}</strong>
+                  <div style={styles.searchProfile}>
+                    <div style={styles.searchAvatar}>
+                      {searchResult.avatar_url ? (
+                        <img
+                          src={searchResult.avatar_url}
+                          alt={searchResult.full_name || "Member"}
+                          style={styles.avatarImage}
+                        />
+                      ) : (
+                        (searchResult.full_name || "M")
+                          .charAt(0)
+                          .toUpperCase()
+                      )}
+                    </div>
 
-                  <p style={styles.smallText}>
-                    ID: {searchResult.member_number}
-                  </p>
+                    <div>
+                      <strong>{searchResult.full_name}</strong>
 
-                  <p style={styles.smallText}>
-                    {searchResult.regime || "CHSDOSA Member"}
-                  </p>
+
+                      <p style={styles.smallText}>
+                        {searchResult.regime || "CHSDOSA Member"}
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 {alreadyAccepted ? (
@@ -772,18 +892,30 @@ function Chat() {
           selectedConversation.status === "accepted" ? (
             <>
               <div style={styles.chatHeader}>
-                <div>
-                  <strong>
-                    {selectedPeer?.full_name || "CHSDOSA Member"}
-                  </strong>
+                <div style={styles.chatProfile}>
+                  <div style={styles.chatAvatar}>
+                    {selectedPeer?.avatar_url ? (
+                      <img
+                        src={selectedPeer.avatar_url}
+                        alt={selectedPeer.full_name || "Member"}
+                        style={styles.avatarImage}
+                      />
+                    ) : (
+                      (selectedPeer?.full_name || "M")
+                        .charAt(0)
+                        .toUpperCase()
+                    )}
+                  </div>
 
-                  <p style={styles.smallText}>
-                    {selectedPeer?.member_number || ""}
-                  </p>
+                  <div>
+                    <strong>
+                      {selectedPeer?.full_name || "CHSDOSA Member"}
+                    </strong>
 
-                  <p style={styles.smallText}>
-                    {selectedPeer?.regime || "CHSDOSA Member"}
-                  </p>
+                    <p style={styles.smallText}>
+                      {selectedPeer?.regime || "CHSDOSA Member"}
+                    </p>
+                  </div>
                 </div>
 
                 <div style={styles.callButtons}>
@@ -980,6 +1112,13 @@ const styles = {
     marginBottom: "9px",
   },
 
+  requestMember: {
+    display: "flex",
+    alignItems: "center",
+    gap: "9px",
+    fontSize: "13px",
+  },
+
   smallText: {
     color: "#8290a0",
     fontSize: "12px",
@@ -1030,6 +1169,7 @@ const styles = {
   avatar: {
     width: "40px",
     height: "40px",
+    minWidth: "40px",
     borderRadius: "50%",
     background: "#dce8f5",
     display: "grid",
@@ -1049,6 +1189,7 @@ const styles = {
     flexDirection: "column",
     gap: "4px",
     fontSize: "13px",
+    minWidth: 0,
   },
 
   pendingCard: {
@@ -1083,6 +1224,25 @@ const styles = {
     minWidth: 0,
     overflowWrap: "anywhere",
     fontSize: "13px",
+  },
+
+  searchProfile: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+  },
+
+  searchAvatar: {
+    width: "48px",
+    height: "48px",
+    minWidth: "48px",
+    borderRadius: "50%",
+    background: "#dce8f5",
+    display: "grid",
+    placeItems: "center",
+    overflow: "hidden",
+    fontWeight: "bold",
+    fontSize: "18px",
   },
 
   searchButton: {
@@ -1131,11 +1291,33 @@ const styles = {
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: "10px",
+  },
+
+  chatProfile: {
+    display: "flex",
+    alignItems: "center",
+    gap: "12px",
+    minWidth: 0,
+  },
+
+  chatAvatar: {
+    width: "48px",
+    height: "48px",
+    minWidth: "48px",
+    borderRadius: "50%",
+    background: "#dce8f5",
+    display: "grid",
+    placeItems: "center",
+    overflow: "hidden",
+    fontWeight: "bold",
+    fontSize: "18px",
   },
 
   callButtons: {
     display: "flex",
     gap: "8px",
+    flexShrink: 0,
   },
 
   callButton: {
