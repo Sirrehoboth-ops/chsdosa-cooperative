@@ -16,6 +16,7 @@ function Chat() {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [requesting, setRequesting] = useState(null);
+  const [responding, setResponding] = useState(null);
   const [notice, setNotice] = useState("");
   const bottomRef = useRef(null);
 
@@ -70,8 +71,9 @@ function Chat() {
       return [];
     }
 
-    setConversations(data || []);
-    return data || [];
+    const rows = data || [];
+    setConversations(rows);
+    return rows;
   }, []);
 
   const loadMessages = useCallback(async (conversationId) => {
@@ -146,22 +148,24 @@ function Chat() {
   }, [myId, loadConversations]);
 
   useEffect(() => {
-    if (!selectedConversation) {
+    if (!selectedConversation?.id) {
       setMessages([]);
       return;
     }
 
-    loadMessages(selectedConversation.id);
+    const conversationId = selectedConversation.id;
+
+    loadMessages(conversationId);
 
     const channel = supabase
-      .channel(`chsdosa-messages-${selectedConversation.id}`)
+      .channel(`chsdosa-messages-${conversationId}`)
       .on(
         "postgres_changes",
         {
           event: "INSERT",
           schema: "public",
           table: "messages",
-          filter: `conversation_id=eq.${selectedConversation.id}`,
+          filter: `conversation_id=eq.${conversationId}`,
         },
         (payload) => {
           setMessages((previous) => {
@@ -178,7 +182,7 @@ function Chat() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [selectedConversation, loadMessages]);
+  }, [selectedConversation?.id, loadMessages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -200,55 +204,85 @@ function Chat() {
     setNotice("");
     setRequesting(memberId);
 
-    const { error } = await supabase.rpc(
-      "request_direct_conversation",
-      { target_member_id: memberId }
-    );
+    try {
+      const { error } = await supabase.rpc(
+        "request_direct_conversation",
+        { target_member_id: memberId }
+      );
 
-    if (error) {
-      console.error(error);
-      setNotice(error.message || "Unable to send chat request.");
-    } else {
+      if (error) throw error;
+
       await loadConversations(myId);
       setNotice("Your chat request has been sent.");
+    } catch (error) {
+      console.error("Chat request error:", error);
+      setNotice(error.message || "Unable to send chat request.");
+    } finally {
+      setRequesting(null);
     }
-
-    setRequesting(null);
   }
 
   async function respondToRequest(conversationId, decision) {
     setNotice("");
+    setResponding(conversationId);
 
-    const { error } = await supabase.rpc(
-      "respond_to_chat_request",
-      {
-        conversation_uuid: conversationId,
-        decision,
-      }
-    );
+    // Convert the button values to the exact values
+    // accepted by the Supabase function.
+    const correctDecision =
+      decision === "accept" || decision === "accepted"
+        ? "accepted"
+        : decision === "reject" || decision === "rejected"
+        ? "rejected"
+        : null;
 
-    if (error) {
-      console.error(error);
-      setNotice(error.message || "Unable to process request.");
+    if (!correctDecision) {
+      setNotice("Invalid response.");
+      setResponding(null);
       return;
     }
 
-    const updated = await loadConversations(myId);
-
-    if (decision === "accept") {
-      const accepted = updated.find(
-        (item) => item.id === conversationId
+    try {
+      const { data, error } = await supabase.rpc(
+        "respond_to_chat_request",
+        {
+          conversation_uuid: conversationId,
+          decision: correctDecision,
+        }
       );
 
-      if (accepted) setSelectedConversation(accepted);
+      if (error) throw error;
 
-      setNotice("Chat request accepted. You can now chat.");
-    } else {
-      if (selectedConversation?.id === conversationId) {
-        setSelectedConversation(null);
+      if (data !== true) {
+        throw new Error("The chat request response was not confirmed.");
       }
 
-      setNotice("Chat request declined.");
+      const updated = await loadConversations(myId);
+
+      if (correctDecision === "accepted") {
+        const accepted = updated.find(
+          (item) => item.id === conversationId
+        );
+
+        if (accepted) {
+          setSelectedConversation(accepted);
+          setNotice("Chat request accepted. You can now chat.");
+        } else {
+          setNotice(
+            "Request accepted, but the conversation could not be refreshed. Please refresh the page."
+          );
+        }
+      } else {
+        if (selectedConversation?.id === conversationId) {
+          setSelectedConversation(null);
+        }
+
+        setNotice("Chat request declined.");
+      }
+    } catch (error) {
+      console.error("Chat response error:", error);
+      setNotice(error.message || "Unable to process chat request.");
+    } finally {
+      setResponding(null);
     }
   }
 
@@ -266,20 +300,19 @@ function Chat() {
 
     setSending(true);
 
-    const { data, error } = await supabase
-      .from("messages")
-      .insert({
-        conversation_id: selectedConversation.id,
-        sender_id: myId,
-        content,
-      })
-      .select()
-      .single();
+    try {
+      const { data, error } = await supabase
+        .from("messages")
+        .insert({
+          conversation_id: selectedConversation.id,
+          sender_id: myId,
+          content,
+        })
+        .select()
+        .single();
 
-    if (error) {
-      console.error(error);
-      setNotice(error.message || "Message could not be sent.");
-    } else {
+      if (error) throw error;
+
       setMessages((previous) => {
         if (previous.some((item) => item.id === data.id)) {
           return previous;
@@ -289,9 +322,12 @@ function Chat() {
       });
 
       setMessageText("");
+    } catch (error) {
+      console.error("Send message error:", error);
+      setNotice(error.message || "Message could not be sent.");
+    } finally {
+      setSending(false);
     }
-
-    setSending(false);
   }
 
   function getOtherMember(conversation) {
@@ -343,10 +379,7 @@ function Chat() {
           align-items: start;
         }
 
-        .chsdosa-chat-sidebar {
-          min-width: 0;
-        }
-
+        .chsdosa-chat-sidebar,
         .chsdosa-chat-main {
           min-width: 0;
         }
@@ -426,10 +459,7 @@ function Chat() {
       )}
 
       <div className="chsdosa-chat-layout">
-
-        {/* LEFT SECTION */}
         <section style={styles.sidebar} className="chsdosa-chat-sidebar">
-
           <h3 style={styles.sectionTitle}>
             Connection Requests ({incomingRequests.length})
           </h3>
@@ -440,6 +470,7 @@ function Chat() {
 
           {incomingRequests.map((conversation) => {
             const member = getOtherMember(conversation);
+            const busy = responding === conversation.id;
 
             return (
               <div key={conversation.id} style={styles.requestCard}>
@@ -454,17 +485,19 @@ function Chat() {
                 <div style={styles.actionRow}>
                   <button
                     style={styles.acceptButton}
+                    disabled={busy}
                     onClick={() =>
-                      respondToRequest(conversation.id, "accept")
+                      respondToRequest(conversation.id, "accepted")
                     }
                   >
-                    Accept
+                    {busy ? "Please wait..." : "Accept"}
                   </button>
 
                   <button
                     style={styles.declineButton}
+                    disabled={busy}
                     onClick={() =>
-                      respondToRequest(conversation.id, "reject")
+                      respondToRequest(conversation.id, "rejected")
                     }
                   >
                     Decline
@@ -541,7 +574,6 @@ function Chat() {
             );
           })}
 
-          {/* CONNECT WITH MEMBERS - ALWAYS VISIBLE */}
           <div style={styles.connectSection}>
             <h3 style={styles.connectTitle}>
               👥 Connect with Members
@@ -640,9 +672,7 @@ function Chat() {
           </div>
         </section>
 
-        {/* RIGHT SECTION */}
         <section style={styles.main} className="chsdosa-chat-main">
-
           {selectedConversation &&
           selectedConversation.status === "accepted" ? (
             <>
