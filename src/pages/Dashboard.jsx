@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useTheme } from "../context/ThemeContext";
 
-const APP_LOGO = "/chdosa-cooperative/chsdosa-icon.png";
+const APP_LOGO =
+  "/chdosa-cooperative/chdosa-icon.png";
 
 function Dashboard() {
   const navigate = useNavigate();
@@ -1080,7 +1081,7 @@ function Dashboard() {
             </div>
           )}
 
-        {/* BOTTOM NAVIGATION */}
+        {/* BOTTOM NAVIGATION - FOUR BUTTONS */}
         <div
           style={{
             ...styles.bottomNav,
@@ -1110,18 +1111,6 @@ function Dashboard() {
           >
             <span>🤝</span>
             <small>Contribution</small>
-          </button>
-
-          <button
-            style={{
-              ...styles.navButtonLoan,
-              background: darkMode ? "#d6ad3a" : "#176b3a",
-              color: "#ffffff",
-            }}
-            onClick={() => navigate("/loan")}
-          >
-            <span>💰</span>
-            <small>Loan</small>
           </button>
 
           <button
@@ -1569,7 +1558,7 @@ const styles = {
     borderRadius: "17px",
     border: "1px solid",
     display: "grid",
-    gridTemplateColumns: "repeat(5, 1fr)",
+    gridTemplateColumns: "repeat(4, 1fr)",
     alignItems: "center",
     boxShadow: "0 8px 30px rgba(0,0,0,0.13)",
     zIndex: 20,
@@ -1600,23 +1589,6 @@ const styles = {
     fontWeight: "800",
     cursor: "pointer",
     padding: "5px 0",
-  },
-
-  navButtonLoan: {
-    border: "none",
-    borderRadius: "15px",
-    minHeight: "62px",
-    marginTop: "-25px",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "3px",
-    fontSize: "21px",
-    fontWeight: "900",
-    cursor: "pointer",
-    boxShadow: "0 6px 16px rgba(0,0,0,0.22)",
-    padding: "7px 2px",
   },
 
   footer: {
