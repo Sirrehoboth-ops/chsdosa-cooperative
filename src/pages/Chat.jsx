@@ -15,6 +15,7 @@ function Chat() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [requesting, setRequesting] = useState(null);
   const [notice, setNotice] = useState("");
   const bottomRef = useRef(null);
 
@@ -29,19 +30,15 @@ function Chat() {
     : null;
 
   const incomingRequests = conversations.filter(
-    (conversation) =>
-      conversation.status === "pending" &&
-      conversation.requested_by !== myId
+    (c) => c.status === "pending" && c.requested_by !== myId
   );
 
   const outgoingRequests = conversations.filter(
-    (conversation) =>
-      conversation.status === "pending" &&
-      conversation.requested_by === myId
+    (c) => c.status === "pending" && c.requested_by === myId
   );
 
   const acceptedConversations = conversations.filter(
-    (conversation) => conversation.status === "accepted"
+    (c) => c.status === "accepted"
   );
 
   const loadMembers = useCallback(async (userId) => {
@@ -53,6 +50,7 @@ function Chat() {
 
     if (error) {
       console.error("Members error:", error);
+      setNotice("Unable to load members. Please check member access.");
       return;
     }
 
@@ -69,10 +67,11 @@ function Chat() {
     if (error) {
       console.error("Conversations error:", error);
       setNotice("Unable to load your conversations.");
-      return;
+      return [];
     }
 
     setConversations(data || []);
+    return data || [];
   }, []);
 
   const loadMessages = useCallback(async (conversationId) => {
@@ -166,11 +165,7 @@ function Chat() {
         },
         (payload) => {
           setMessages((previous) => {
-            if (
-              previous.some(
-                (message) => message.id === payload.new.id
-              )
-            ) {
+            if (previous.some((m) => m.id === payload.new.id)) {
               return previous;
             }
 
@@ -186,57 +181,39 @@ function Chat() {
   }, [selectedConversation, loadMessages]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({
-      behavior: "smooth",
-    });
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
   useEffect(() => {
-    if (!requestedMemberId || !myId || !members.length) return;
+    if (!requestedMemberId || !myId) return;
 
     const existing = conversations.find(
-      (conversation) =>
-        conversation.status === "accepted" &&
-        [conversation.user_one, conversation.user_two].includes(
-          requestedMemberId
-        )
+      (c) =>
+        c.status === "accepted" &&
+        [c.user_one, c.user_two].includes(requestedMemberId)
     );
 
-    if (existing) {
-      setSelectedConversation(existing);
-    }
-  }, [requestedMemberId, myId, members, conversations]);
+    if (existing) setSelectedConversation(existing);
+  }, [requestedMemberId, myId, conversations]);
 
   async function sendChatRequest(memberId) {
     setNotice("");
+    setRequesting(memberId);
 
-    const { data, error } = await supabase.rpc(
+    const { error } = await supabase.rpc(
       "request_direct_conversation",
-      {
-        target_member_id: memberId,
-      }
+      { target_member_id: memberId }
     );
 
     if (error) {
       console.error(error);
       setNotice(error.message || "Unable to send chat request.");
-      return;
-    }
-
-    await loadConversations(myId);
-
-    const conversationId = Array.isArray(data) ? data[0] : data;
-
-    const conversation = conversations.find(
-      (item) => item.id === conversationId
-    );
-
-    if (conversation?.status === "accepted") {
-      setSelectedConversation(conversation);
-      setNotice("You already have an accepted chat.");
     } else {
+      await loadConversations(myId);
       setNotice("Your chat request has been sent.");
     }
+
+    setRequesting(null);
   }
 
   async function respondToRequest(conversationId, decision) {
@@ -256,23 +233,21 @@ function Chat() {
       return;
     }
 
-    await loadConversations(myId);
+    const updated = await loadConversations(myId);
 
     if (decision === "accept") {
-      const accepted = conversations.find(
+      const accepted = updated.find(
         (item) => item.id === conversationId
       );
 
-      if (accepted) {
-        setSelectedConversation({
-          ...accepted,
-          status: "accepted",
-        });
-      }
+      if (accepted) setSelectedConversation(accepted);
 
       setNotice("Chat request accepted. You can now chat.");
     } else {
-      setSelectedConversation(null);
+      if (selectedConversation?.id === conversationId) {
+        setSelectedConversation(null);
+      }
+
       setNotice("Chat request declined.");
     }
   }
@@ -287,9 +262,7 @@ function Chat() {
       !selectedConversation ||
       selectedConversation.status !== "accepted" ||
       sending
-    ) {
-      return;
-    }
+    ) return;
 
     setSending(true);
 
@@ -321,12 +294,6 @@ function Chat() {
     setSending(false);
   }
 
-  const filteredMembers = members.filter((member) =>
-    (member.full_name || "")
-      .toLowerCase()
-      .includes(search.toLowerCase())
-  );
-
   function getOtherMember(conversation) {
     const otherId =
       conversation.user_one === myId
@@ -345,12 +312,14 @@ function Chat() {
     });
   }
 
+  const filteredMembers = members.filter((member) =>
+    (member.full_name || "")
+      .toLowerCase()
+      .includes(search.toLowerCase())
+  );
+
   if (loading) {
-    return (
-      <div style={styles.center}>
-        Loading CHSDOSA Chat...
-      </div>
-    );
+    return <div style={styles.center}>Loading CHSDOSA Chat...</div>;
   }
 
   if (!myId) {
@@ -363,6 +332,71 @@ function Chat() {
 
   return (
     <div style={styles.page}>
+      <style>{`
+        .chsdosa-chat-layout {
+          display: grid;
+          grid-template-columns: minmax(260px, 350px) minmax(0, 1fr);
+          gap: 14px;
+          padding: 14px;
+          max-width: 1250px;
+          margin: auto;
+          align-items: start;
+        }
+
+        .chsdosa-chat-sidebar {
+          min-width: 0;
+        }
+
+        .chsdosa-chat-main {
+          min-width: 0;
+        }
+
+        .chsdosa-search-result {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          padding: 12px 4px;
+          border-bottom: 1px solid #edf0f4;
+        }
+
+        .chsdosa-chat-search {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 12px;
+          border: 1px solid #dce3eb;
+          border-radius: 10px;
+          margin: 12px 0;
+          font-size: 14px;
+        }
+
+        @media (max-width: 700px) {
+          .chsdosa-chat-layout {
+            grid-template-columns: minmax(0, 1fr);
+            padding: 9px;
+            gap: 12px;
+          }
+
+          .chsdosa-chat-sidebar,
+          .chsdosa-chat-main {
+            width: 100%;
+            box-sizing: border-box;
+          }
+
+          .chsdosa-chat-main {
+            min-height: 350px !important;
+          }
+
+          .chsdosa-search-result {
+            flex-wrap: wrap;
+          }
+
+          .chsdosa-chat-messages {
+            height: 350px !important;
+          }
+        }
+      `}</style>
+
       <header style={styles.header}>
         <button
           style={styles.backButton}
@@ -381,7 +415,7 @@ function Chat() {
 
       {notice && (
         <div style={styles.notice}>
-          {notice}
+          <span>{notice}</span>
           <button
             onClick={() => setNotice("")}
             style={styles.closeNotice}
@@ -391,16 +425,17 @@ function Chat() {
         </div>
       )}
 
-      <div style={styles.layout}>
-        <section style={styles.sidebar}>
+      <div className="chsdosa-chat-layout">
+
+        {/* LEFT SECTION */}
+        <section style={styles.sidebar} className="chsdosa-chat-sidebar">
+
           <h3 style={styles.sectionTitle}>
-            Chat requests ({incomingRequests.length})
+            Connection Requests ({incomingRequests.length})
           </h3>
 
           {incomingRequests.length === 0 && (
-            <p style={styles.muted}>
-              No incoming requests.
-            </p>
+            <p style={styles.muted}>No incoming requests.</p>
           )}
 
           {incomingRequests.map((conversation) => {
@@ -413,7 +448,7 @@ function Chat() {
                 </strong>
 
                 <p style={styles.smallText}>
-                  Wants to chat with you.
+                  Wants to connect with you.
                 </p>
 
                 <div style={styles.actionRow}>
@@ -440,8 +475,12 @@ function Chat() {
           })}
 
           <h3 style={styles.sectionTitle}>
-            Your conversations
+            Your Conversations ({acceptedConversations.length})
           </h3>
+
+          {acceptedConversations.length === 0 && (
+            <p style={styles.muted}>No active conversations yet.</p>
+          )}
 
           {acceptedConversations.map((conversation) => {
             const member = getOtherMember(conversation);
@@ -480,8 +519,12 @@ function Chat() {
           })}
 
           <h3 style={styles.sectionTitle}>
-            Sent requests ({outgoingRequests.length})
+            Sent Requests ({outgoingRequests.length})
           </h3>
+
+          {outgoingRequests.length === 0 && (
+            <p style={styles.muted}>You have no pending requests.</p>
+          )}
 
           {outgoingRequests.map((conversation) => {
             const member = getOtherMember(conversation);
@@ -497,9 +540,109 @@ function Chat() {
               </div>
             );
           })}
+
+          {/* CONNECT WITH MEMBERS - ALWAYS VISIBLE */}
+          <div style={styles.connectSection}>
+            <h3 style={styles.connectTitle}>
+              👥 Connect with Members
+            </h3>
+
+            <p style={styles.smallText}>
+              Find fellow CHSDOSA members and send them a connection request.
+            </p>
+
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search members by name..."
+              className="chsdosa-chat-search"
+            />
+
+            <div>
+              {filteredMembers.map((member) => {
+                const existing = conversations.find(
+                  (conversation) =>
+                    [conversation.user_one, conversation.user_two].includes(
+                      member.id
+                    )
+                );
+
+                const alreadySent =
+                  existing?.status === "pending" &&
+                  existing.requested_by === myId;
+
+                const alreadyReceived =
+                  existing?.status === "pending" &&
+                  existing.requested_by !== myId;
+
+                const alreadyAccepted =
+                  existing?.status === "accepted";
+
+                return (
+                  <div
+                    key={member.id}
+                    className="chsdosa-search-result"
+                  >
+                    <div style={styles.searchMemberInfo}>
+                      <strong>{member.full_name}</strong>
+                      <p style={styles.smallText}>
+                        {member.regime || "CHSDOSA Member"}
+                      </p>
+                    </div>
+
+                    {alreadyAccepted ? (
+                      <button
+                        style={styles.openButton}
+                        onClick={() =>
+                          setSelectedConversation(existing)
+                        }
+                      >
+                        Open Chat
+                      </button>
+                    ) : alreadySent ? (
+                      <span style={styles.pendingText}>
+                        Request sent
+                      </span>
+                    ) : alreadyReceived ? (
+                      <button
+                        style={styles.openButton}
+                        onClick={() =>
+                          setNotice(
+                            "This member has already requested to connect. Accept their request above."
+                          )
+                        }
+                      >
+                        View Request
+                      </button>
+                    ) : (
+                      <button
+                        style={styles.requestButton}
+                        disabled={requesting === member.id}
+                        onClick={() => sendChatRequest(member.id)}
+                      >
+                        {requesting === member.id
+                          ? "Sending..."
+                          : "Connect"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {filteredMembers.length === 0 && (
+                <p style={styles.muted}>
+                  {search
+                    ? "No members found with that name."
+                    : "No other registered members found."}
+                </p>
+              )}
+            </div>
+          </div>
         </section>
 
-        <section style={styles.main}>
+        {/* RIGHT SECTION */}
+        <section style={styles.main} className="chsdosa-chat-main">
+
           {selectedConversation &&
           selectedConversation.status === "accepted" ? (
             <>
@@ -508,6 +651,7 @@ function Chat() {
                   <strong>
                     {selectedPeer?.full_name || "CHSDOSA Member"}
                   </strong>
+
                   <p style={styles.smallText}>
                     {selectedPeer?.regime || "CHSDOSA Member"}
                   </p>
@@ -517,7 +661,7 @@ function Chat() {
                   <button
                     style={styles.callButton}
                     disabled
-                    title="Audio calling setup is the next development stage"
+                    title="Audio calling is not yet activated"
                   >
                     📞
                   </button>
@@ -525,14 +669,17 @@ function Chat() {
                   <button
                     style={styles.callButton}
                     disabled
-                    title="Video calling setup is the next development stage"
+                    title="Video calling is not yet activated"
                   >
                     📹
                   </button>
                 </div>
               </div>
 
-              <div style={styles.messages}>
+              <div
+                style={styles.messages}
+                className="chsdosa-chat-messages"
+              >
                 {messages.length === 0 && (
                   <p style={styles.emptyMessages}>
                     Your conversation starts here. Send a message!
@@ -547,7 +694,9 @@ function Chat() {
                       key={message.id}
                       style={{
                         ...styles.messageRow,
-                        justifyContent: mine ? "flex-end" : "flex-start",
+                        justifyContent: mine
+                          ? "flex-end"
+                          : "flex-start",
                       }}
                     >
                       <div
@@ -597,89 +746,18 @@ function Chat() {
           ) : (
             <div style={styles.emptyPanel}>
               <div style={styles.chatIcon}>💬</div>
-              <h2>Connect with CHSDOSA Members</h2>
+
+              <h2>Welcome to CHSDOSA Chat</h2>
+
               <p>
-                Search for a member and send a chat request.
-                You can exchange messages and make audio or video
-                calls only after the member accepts your request.
+                Connect with fellow members using the
+                Connect with Members section.
               </p>
 
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search members by name..."
-                style={styles.searchInput}
-              />
-
-              <div style={styles.memberResults}>
-                {filteredMembers.map((member) => {
-                  const existing = conversations.find(
-                    (conversation) =>
-                      [conversation.user_one, conversation.user_two].includes(
-                        member.id
-                      )
-                  );
-
-                  const alreadySent =
-                    existing?.status === "pending" &&
-                    existing.requested_by === myId;
-
-                  const alreadyReceived =
-                    existing?.status === "pending" &&
-                    existing.requested_by !== myId;
-
-                  const alreadyAccepted =
-                    existing?.status === "accepted";
-
-                  return (
-                    <div key={member.id} style={styles.searchResult}>
-                      <div>
-                        <strong>{member.full_name}</strong>
-                        <p style={styles.smallText}>
-                          {member.regime || "CHSDOSA Member"}
-                        </p>
-                      </div>
-
-                      {alreadyAccepted ? (
-                        <button
-                          style={styles.openButton}
-                          onClick={() =>
-                            setSelectedConversation(existing)
-                          }
-                        >
-                          Open
-                        </button>
-                      ) : alreadySent ? (
-                        <span style={styles.pendingText}>
-                          Request sent
-                        </span>
-                      ) : alreadyReceived ? (
-                        <button
-                          style={styles.openButton}
-                          onClick={() => setNotice(
-                            "This member has already sent you a request. Accept it above."
-                          )}
-                        >
-                          View request
-                        </button>
-                      ) : (
-                        <button
-                          style={styles.requestButton}
-                          onClick={() => sendChatRequest(member.id)}
-                        >
-                          Chat request
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {filteredMembers.length === 0 && (
-                  <p style={styles.muted}>
-                    No members found.
-                  </p>
-                )}
-              </div>
+              <p style={styles.smallText}>
+                Once your connection request is accepted,
+                you can exchange messages.
+              </p>
             </div>
           )}
         </section>
@@ -695,12 +773,14 @@ const styles = {
     color: "#172b45",
     fontFamily: "Arial, sans-serif",
   },
+
   center: {
     minHeight: "100vh",
     display: "grid",
     placeItems: "center",
     fontFamily: "Arial, sans-serif",
   },
+
   header: {
     background: "#173b63",
     color: "#fff",
@@ -709,6 +789,7 @@ const styles = {
     alignItems: "center",
     gap: "14px",
   },
+
   backButton: {
     background: "transparent",
     border: "none",
@@ -716,15 +797,18 @@ const styles = {
     fontSize: "26px",
     cursor: "pointer",
   },
+
   headerTitle: {
     margin: 0,
     fontSize: "20px",
   },
+
   headerSubtitle: {
     margin: "4px 0 0",
     fontSize: "12px",
     opacity: 0.8,
   },
+
   notice: {
     margin: "12px",
     padding: "12px",
@@ -735,51 +819,51 @@ const styles = {
     justifyContent: "space-between",
     gap: "10px",
   },
+
   closeNotice: {
     border: 0,
     background: "transparent",
     fontSize: "20px",
     cursor: "pointer",
   },
-  layout: {
-    display: "grid",
-    gridTemplateColumns: "minmax(260px, 340px) 1fr",
-    gap: "14px",
-    padding: "14px",
-    maxWidth: "1200px",
-    margin: "auto",
-  },
+
   sidebar: {
     background: "#fff",
     borderRadius: "14px",
     padding: "14px",
     boxShadow: "0 3px 12px rgba(0,0,0,0.05)",
   },
+
   sectionTitle: {
     fontSize: "14px",
     margin: "15px 0 10px",
     color: "#173b63",
   },
+
   muted: {
     color: "#8491a0",
     fontSize: "13px",
   },
+
   requestCard: {
     padding: "12px",
     background: "#f5f8fc",
     borderRadius: "10px",
     marginBottom: "9px",
   },
+
   smallText: {
     color: "#8290a0",
     fontSize: "12px",
     margin: "4px 0",
   },
+
   actionRow: {
     display: "flex",
     gap: "8px",
     marginTop: "9px",
   },
+
   acceptButton: {
     background: "#16834b",
     color: "#fff",
@@ -788,6 +872,7 @@ const styles = {
     borderRadius: "7px",
     cursor: "pointer",
   },
+
   declineButton: {
     background: "#fce8e8",
     color: "#b42318",
@@ -796,6 +881,7 @@ const styles = {
     borderRadius: "7px",
     cursor: "pointer",
   },
+
   memberButton: {
     display: "flex",
     width: "100%",
@@ -808,9 +894,11 @@ const styles = {
     textAlign: "left",
     cursor: "pointer",
   },
+
   activeMember: {
     background: "#e9f1fa",
   },
+
   avatar: {
     width: "40px",
     height: "40px",
@@ -821,17 +909,20 @@ const styles = {
     overflow: "hidden",
     fontWeight: "bold",
   },
+
   avatarImage: {
     width: "100%",
     height: "100%",
     objectFit: "cover",
   },
+
   memberInfo: {
     display: "flex",
     flexDirection: "column",
     gap: "4px",
     fontSize: "13px",
   },
+
   pendingCard: {
     padding: "10px",
     borderBottom: "1px solid #edf0f4",
@@ -840,10 +931,53 @@ const styles = {
     gap: "5px",
     fontSize: "13px",
   },
+
   pendingText: {
     color: "#a36a0a",
     fontSize: "12px",
   },
+
+  connectSection: {
+    marginTop: "22px",
+    padding: "14px",
+    background: "#f5f8fc",
+    borderRadius: "12px",
+    border: "1px solid #e5ebf2",
+  },
+
+  connectTitle: {
+    fontSize: "16px",
+    color: "#173b63",
+    margin: "0 0 8px",
+  },
+
+  searchMemberInfo: {
+    minWidth: 0,
+    overflowWrap: "anywhere",
+    fontSize: "13px",
+  },
+
+  requestButton: {
+    background: "#173b63",
+    color: "#fff",
+    border: 0,
+    borderRadius: "8px",
+    padding: "9px 12px",
+    cursor: "pointer",
+    fontSize: "12px",
+    flexShrink: 0,
+  },
+
+  openButton: {
+    background: "#e5f3eb",
+    color: "#16834b",
+    border: 0,
+    borderRadius: "8px",
+    padding: "9px 12px",
+    cursor: "pointer",
+    flexShrink: 0,
+  },
+
   main: {
     minHeight: "550px",
     background: "#fff",
@@ -851,6 +985,7 @@ const styles = {
     boxShadow: "0 3px 12px rgba(0,0,0,0.05)",
     overflow: "hidden",
   },
+
   chatHeader: {
     padding: "15px",
     borderBottom: "1px solid #edf0f4",
@@ -858,10 +993,12 @@ const styles = {
     justifyContent: "space-between",
     alignItems: "center",
   },
+
   callButtons: {
     display: "flex",
     gap: "8px",
   },
+
   callButton: {
     background: "#e9f1fa",
     border: 0,
@@ -872,43 +1009,51 @@ const styles = {
     opacity: 0.5,
     cursor: "not-allowed",
   },
+
   messages: {
     height: "390px",
     overflowY: "auto",
     padding: "15px",
     background: "#f8fafc",
   },
+
   emptyMessages: {
     textAlign: "center",
     color: "#8491a0",
     marginTop: "100px",
     fontSize: "13px",
   },
+
   messageRow: {
     display: "flex",
     marginBottom: "12px",
   },
+
   messageBubble: {
     maxWidth: "80%",
     padding: "10px 12px",
     borderRadius: "13px",
   },
+
   myMessage: {
     background: "#173b63",
     color: "#fff",
     borderBottomRightRadius: "3px",
   },
+
   theirMessage: {
     background: "#e9eef4",
     color: "#24364b",
     borderBottomLeftRadius: "3px",
   },
+
   messageContent: {
     margin: 0,
     fontSize: "14px",
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
   },
+
   messageTime: {
     display: "block",
     textAlign: "right",
@@ -916,12 +1061,14 @@ const styles = {
     opacity: 0.7,
     marginTop: "5px",
   },
+
   composer: {
     display: "flex",
     gap: "8px",
     padding: "12px",
     borderTop: "1px solid #edf0f4",
   },
+
   messageInput: {
     flex: 1,
     minWidth: 0,
@@ -930,6 +1077,7 @@ const styles = {
     borderRadius: "10px",
     outline: "none",
   },
+
   sendButton: {
     padding: "0 18px",
     background: "#173b63",
@@ -938,50 +1086,14 @@ const styles = {
     borderRadius: "10px",
     cursor: "pointer",
   },
+
   emptyPanel: {
-    padding: "25px 18px",
+    padding: "45px 18px",
     textAlign: "center",
   },
+
   chatIcon: {
     fontSize: "45px",
-  },
-  searchInput: {
-    width: "100%",
-    maxWidth: "420px",
-    padding: "12px",
-    border: "1px solid #dce3eb",
-    borderRadius: "10px",
-    margin: "15px 0",
-  },
-  memberResults: {
-    maxWidth: "520px",
-    margin: "auto",
-    textAlign: "left",
-  },
-  searchResult: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: "10px",
-    padding: "12px 5px",
-    borderBottom: "1px solid #edf0f4",
-  },
-  requestButton: {
-    background: "#173b63",
-    color: "#fff",
-    border: 0,
-    borderRadius: "8px",
-    padding: "9px 12px",
-    cursor: "pointer",
-    fontSize: "12px",
-  },
-  openButton: {
-    background: "#e5f3eb",
-    color: "#16834b",
-    border: 0,
-    borderRadius: "8px",
-    padding: "9px 12px",
-    cursor: "pointer",
   },
 };
 
