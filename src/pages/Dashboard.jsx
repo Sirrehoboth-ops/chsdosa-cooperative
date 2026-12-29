@@ -4,8 +4,8 @@ import { supabase } from "../lib/supabase";
 import { useTheme } from "../context/ThemeContext";
 
 const APP_LOGO =
-  "/chdosa-cooperative/chdosa-icon.png";
-
+  "/chsdosa-cooperative/chsdosa-icon.png";
+  
 function Dashboard() {
   const navigate = useNavigate();
 
