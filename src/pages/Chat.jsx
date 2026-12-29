@@ -12,12 +12,18 @@ function Chat() {
   const [selectedConversation, setSelectedConversation] = useState(null);
   const [messages, setMessages] = useState([]);
   const [messageText, setMessageText] = useState("");
+
+  // Membership-number search
   const [search, setSearch] = useState("");
+  const [searchResult, setSearchResult] = useState(null);
+  const [searching, setSearching] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [requesting, setRequesting] = useState(null);
   const [responding, setResponding] = useState(null);
   const [notice, setNotice] = useState("");
+
   const bottomRef = useRef(null);
 
   const selectedPeer = selectedConversation
@@ -45,13 +51,12 @@ function Chat() {
   const loadMembers = useCallback(async (userId) => {
     const { data, error } = await supabase
       .from("members")
-      .select("id, full_name, regime, avatar_url")
-      .neq("id", userId)
-      .order("full_name");
+      .select("id, full_name, regime, avatar_url, member_number")
+      .neq("id", userId);
 
     if (error) {
       console.error("Members error:", error);
-      setNotice("Unable to load members. Please check member access.");
+      setNotice("Unable to load member information.");
       return;
     }
 
@@ -126,6 +131,7 @@ function Chat() {
     };
   }, [loadMembers, loadConversations]);
 
+  // Live conversation updates
   useEffect(() => {
     if (!myId) return;
 
@@ -147,6 +153,7 @@ function Chat() {
     };
   }, [myId, loadConversations]);
 
+  // Live message updates
   useEffect(() => {
     if (!selectedConversation?.id) {
       setMessages([]);
@@ -188,6 +195,7 @@ function Chat() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  // Open requested member conversation when available
   useEffect(() => {
     if (!requestedMemberId || !myId) return;
 
@@ -199,6 +207,71 @@ function Chat() {
 
     if (existing) setSelectedConversation(existing);
   }, [requestedMemberId, myId, conversations]);
+
+  // SEARCH BY MEMBERSHIP NUMBER ONLY
+  async function searchMemberByNumber(event) {
+    event.preventDefault();
+
+    const memberNumber = search.trim().toUpperCase();
+
+    setNotice("");
+    setSearchResult(null);
+
+    if (!memberNumber) {
+      setNotice("Please enter a membership number.");
+      return;
+    }
+
+    if (!/^CHS-\d+$/i.test(memberNumber)) {
+      setNotice("Enter a valid membership number, e.g. CHS-108098.");
+      return;
+    }
+
+    setSearching(true);
+
+    try {
+      const { data, error } = await supabase
+        .from("members")
+        .select(
+          "id, full_name, regime, avatar_url, member_number"
+        )
+        .ilike("member_number", memberNumber)
+        .eq("is_active", true)
+        .eq("is_approved", true)
+        .neq("id", myId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (!data) {
+        setNotice(
+          "No active and approved member found with that membership number."
+        );
+        return;
+      }
+
+      setSearchResult(data);
+
+      // Add the found member to the existing member information
+      // so existing conversations can display their details.
+      setMembers((previous) => {
+        const exists = previous.some(
+          (member) => member.id === data.id
+        );
+
+        if (exists) return previous;
+
+        return [...previous, data];
+      });
+    } catch (error) {
+      console.error("Member search error:", error);
+      setNotice(
+        error.message || "Unable to search for this member."
+      );
+    } finally {
+      setSearching(false);
+    }
+  }
 
   async function sendChatRequest(memberId) {
     setNotice("");
@@ -226,8 +299,6 @@ function Chat() {
     setNotice("");
     setResponding(conversationId);
 
-    // Convert the button values to the exact values
-    // accepted by the Supabase function.
     const correctDecision =
       decision === "accept" || decision === "accepted"
         ? "accepted"
@@ -348,11 +419,26 @@ function Chat() {
     });
   }
 
-  const filteredMembers = members.filter((member) =>
-    (member.full_name || "")
-      .toLowerCase()
-      .includes(search.toLowerCase())
-  );
+  // Find the conversation associated with the searched member
+  const existingSearchConversation = searchResult
+    ? conversations.find(
+        (conversation) =>
+          [conversation.user_one, conversation.user_two].includes(
+            searchResult.id
+          )
+      )
+    : null;
+
+  const alreadySent =
+    existingSearchConversation?.status === "pending" &&
+    existingSearchConversation.requested_by === myId;
+
+  const alreadyReceived =
+    existingSearchConversation?.status === "pending" &&
+    existingSearchConversation.requested_by !== myId;
+
+  const alreadyAccepted =
+    existingSearchConversation?.status === "accepted";
 
   if (loading) {
     return <div style={styles.center}>Loading CHSDOSA Chat...</div>;
@@ -401,6 +487,7 @@ function Chat() {
           border-radius: 10px;
           margin: 12px 0;
           font-size: 14px;
+          text-transform: uppercase;
         }
 
         @media (max-width: 700px) {
@@ -459,7 +546,10 @@ function Chat() {
       )}
 
       <div className="chsdosa-chat-layout">
-        <section style={styles.sidebar} className="chsdosa-chat-sidebar">
+        <section
+          style={styles.sidebar}
+          className="chsdosa-chat-sidebar"
+        >
           <h3 style={styles.sectionTitle}>
             Connection Requests ({incomingRequests.length})
           </h3>
@@ -512,7 +602,9 @@ function Chat() {
           </h3>
 
           {acceptedConversations.length === 0 && (
-            <p style={styles.muted}>No active conversations yet.</p>
+            <p style={styles.muted}>
+              No active conversations yet.
+            </p>
           )}
 
           {acceptedConversations.map((conversation) => {
@@ -545,7 +637,9 @@ function Chat() {
                   <strong>
                     {member?.full_name || "CHSDOSA Member"}
                   </strong>
-                  <span>Accepted chat</span>
+                  <span>
+                    {member?.member_number || "Accepted chat"}
+                  </span>
                 </div>
               </button>
             );
@@ -556,7 +650,9 @@ function Chat() {
           </h3>
 
           {outgoingRequests.length === 0 && (
-            <p style={styles.muted}>You have no pending requests.</p>
+            <p style={styles.muted}>
+              You have no pending requests.
+            </p>
           )}
 
           {outgoingRequests.map((conversation) => {
@@ -574,105 +670,99 @@ function Chat() {
             );
           })}
 
+          {/* MEMBERSHIP NUMBER SEARCH */}
           <div style={styles.connectSection}>
             <h3 style={styles.connectTitle}>
               👥 Connect with Members
             </h3>
 
             <p style={styles.smallText}>
-              Find fellow CHSDOSA members and send them a connection request.
+              Enter a CHSDOSA membership number to find a registered member.
             </p>
 
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search members by name..."
-              className="chsdosa-chat-search"
-            />
+            <form onSubmit={searchMemberByNumber}>
+              <input
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value.toUpperCase());
+                  setSearchResult(null);
+                  setNotice("");
+                }}
+                placeholder="Enter ID e.g. CHS-108098"
+                className="chsdosa-chat-search"
+                autoComplete="off"
+                maxLength={30}
+              />
 
-            <div>
-              {filteredMembers.map((member) => {
-                const existing = conversations.find(
-                  (conversation) =>
-                    [conversation.user_one, conversation.user_two].includes(
-                      member.id
-                    )
-                );
+              <button
+                type="submit"
+                style={styles.searchButton}
+                disabled={searching || !search.trim()}
+              >
+                {searching ? "Searching..." : "Search Member"}
+              </button>
+            </form>
 
-                const alreadySent =
-                  existing?.status === "pending" &&
-                  existing.requested_by === myId;
+            {searchResult && (
+              <div className="chsdosa-search-result">
+                <div style={styles.searchMemberInfo}>
+                  <strong>{searchResult.full_name}</strong>
 
-                const alreadyReceived =
-                  existing?.status === "pending" &&
-                  existing.requested_by !== myId;
+                  <p style={styles.smallText}>
+                    ID: {searchResult.member_number}
+                  </p>
 
-                const alreadyAccepted =
-                  existing?.status === "accepted";
+                  <p style={styles.smallText}>
+                    {searchResult.regime || "CHSDOSA Member"}
+                  </p>
+                </div>
 
-                return (
-                  <div
-                    key={member.id}
-                    className="chsdosa-search-result"
+                {alreadyAccepted ? (
+                  <button
+                    style={styles.openButton}
+                    onClick={() =>
+                      setSelectedConversation(existingSearchConversation)
+                    }
                   >
-                    <div style={styles.searchMemberInfo}>
-                      <strong>{member.full_name}</strong>
-                      <p style={styles.smallText}>
-                        {member.regime || "CHSDOSA Member"}
-                      </p>
-                    </div>
-
-                    {alreadyAccepted ? (
-                      <button
-                        style={styles.openButton}
-                        onClick={() =>
-                          setSelectedConversation(existing)
-                        }
-                      >
-                        Open Chat
-                      </button>
-                    ) : alreadySent ? (
-                      <span style={styles.pendingText}>
-                        Request sent
-                      </span>
-                    ) : alreadyReceived ? (
-                      <button
-                        style={styles.openButton}
-                        onClick={() =>
-                          setNotice(
-                            "This member has already requested to connect. Accept their request above."
-                          )
-                        }
-                      >
-                        View Request
-                      </button>
-                    ) : (
-                      <button
-                        style={styles.requestButton}
-                        disabled={requesting === member.id}
-                        onClick={() => sendChatRequest(member.id)}
-                      >
-                        {requesting === member.id
-                          ? "Sending..."
-                          : "Connect"}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-
-              {filteredMembers.length === 0 && (
-                <p style={styles.muted}>
-                  {search
-                    ? "No members found with that name."
-                    : "No other registered members found."}
-                </p>
-              )}
-            </div>
+                    Open Chat
+                  </button>
+                ) : alreadySent ? (
+                  <span style={styles.pendingText}>
+                    Request sent
+                  </span>
+                ) : alreadyReceived ? (
+                  <button
+                    style={styles.openButton}
+                    onClick={() =>
+                      setNotice(
+                        "This member has already requested to connect. Accept their request above."
+                      )
+                    }
+                  >
+                    View Request
+                  </button>
+                ) : (
+                  <button
+                    style={styles.requestButton}
+                    disabled={requesting === searchResult.id}
+                    onClick={() =>
+                      sendChatRequest(searchResult.id)
+                    }
+                  >
+                    {requesting === searchResult.id
+                      ? "Sending..."
+                      : "Connect"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
 
-        <section style={styles.main} className="chsdosa-chat-main">
+        <section
+          style={styles.main}
+          className="chsdosa-chat-main"
+        >
           {selectedConversation &&
           selectedConversation.status === "accepted" ? (
             <>
@@ -681,6 +771,10 @@ function Chat() {
                   <strong>
                     {selectedPeer?.full_name || "CHSDOSA Member"}
                   </strong>
+
+                  <p style={styles.smallText}>
+                    {selectedPeer?.member_number || ""}
+                  </p>
 
                   <p style={styles.smallText}>
                     {selectedPeer?.regime || "CHSDOSA Member"}
@@ -780,8 +874,7 @@ function Chat() {
               <h2>Welcome to CHSDOSA Chat</h2>
 
               <p>
-                Connect with fellow members using the
-                Connect with Members section.
+                Connect with fellow members using their membership number.
               </p>
 
               <p style={styles.smallText}>
@@ -984,6 +1077,17 @@ const styles = {
   searchMemberInfo: {
     minWidth: 0,
     overflowWrap: "anywhere",
+    fontSize: "13px",
+  },
+
+  searchButton: {
+    width: "100%",
+    background: "#173b63",
+    color: "#fff",
+    border: 0,
+    borderRadius: "8px",
+    padding: "11px",
+    cursor: "pointer",
     fontSize: "13px",
   },
 
