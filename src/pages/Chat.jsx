@@ -48,6 +48,8 @@ function Chat() {
     (c) => c.status === "accepted"
   );
 
+  // Load members visible under the existing members-table RLS policies.
+  // Members found through the secure search RPC are added separately.
   const loadMembers = useCallback(async (userId) => {
     const { data, error } = await supabase
       .from("members")
@@ -97,6 +99,7 @@ function Chat() {
     setMessages(data || []);
   }, []);
 
+  // Initialise chat
   useEffect(() => {
     let active = true;
 
@@ -191,6 +194,7 @@ function Chat() {
     };
   }, [selectedConversation?.id, loadMessages]);
 
+  // Scroll to latest message
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
@@ -230,41 +234,39 @@ function Chat() {
     setSearching(true);
 
     try {
-      const { data, error } = await supabase
-        .from("members")
-        .select(
-          "id, full_name, regime, avatar_url, member_number"
-        )
-        .ilike("member_number", memberNumber)
-        .eq("is_active", true)
-        .eq("is_approved", true)
-        .neq("id", myId)
-        .maybeSingle();
+      const { data, error } = await supabase.rpc(
+        "search_chat_member_by_number",
+        {
+          search_member_number: memberNumber,
+        }
+      );
 
       if (error) throw error;
 
-      if (!data) {
+      const foundMember = Array.isArray(data) ? data[0] : null;
+
+      if (!foundMember) {
         setNotice(
           "No active and approved member found with that membership number."
         );
         return;
       }
 
-      setSearchResult(data);
+      setSearchResult(foundMember);
 
-      // Add the found member to the existing member information
-      // so existing conversations can display their details.
+      // Add the searched member to the local member information.
       setMembers((previous) => {
         const exists = previous.some(
-          (member) => member.id === data.id
+          (member) => member.id === foundMember.id
         );
 
         if (exists) return previous;
 
-        return [...previous, data];
+        return [...previous, foundMember];
       });
     } catch (error) {
       console.error("Member search error:", error);
+
       setNotice(
         error.message || "Unable to search for this member."
       );
@@ -273,6 +275,7 @@ function Chat() {
     }
   }
 
+  // Send connection request
   async function sendChatRequest(memberId) {
     setNotice("");
     setRequesting(memberId);
@@ -295,6 +298,7 @@ function Chat() {
     }
   }
 
+  // Accept or decline connection request
   async function respondToRequest(conversationId, decision) {
     setNotice("");
     setResponding(conversationId);
@@ -357,6 +361,7 @@ function Chat() {
     }
   }
 
+  // Send message
   async function sendMessage(event) {
     event.preventDefault();
 
@@ -419,7 +424,7 @@ function Chat() {
     });
   }
 
-  // Find the conversation associated with the searched member
+  // Find conversation associated with searched member
   const existingSearchConversation = searchResult
     ? conversations.find(
         (conversation) =>
